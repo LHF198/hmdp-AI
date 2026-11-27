@@ -28,13 +28,13 @@
             :class="{ 'disable-btn': isNotBegin(v) || v.stock < 1 || seckilling }"
             @click="$emit('seckill', v)"
           >
-            {{ seckilling ? '抢购中...' : '限时抢购' }}
+            {{ seckilling ? '抢购中...' : isNotBegin(v) ? '未开始' : v.stock < 1 ? '已抢光' : '限时抢购' }}
           </div>
           <div class="seckill-stock">剩余 <span>{{ v.stock }}</span> 张</div>
           <div class="seckill-time">{{ countdownText(v) }}</div>
         </div>
         <!-- 普通代金券 -->
-        <div class="voucher-btn" v-else>抢购</div>
+        <div class="voucher-btn voucher-btn--secondary" v-else @click="$emit('normal-voucher', v)">到店核销</div>
       </div>
     </div>
   </div>
@@ -53,7 +53,7 @@ const props = defineProps({
   nowTs: { type: Number, default: 0 },
 })
 
-defineEmits(['seckill'])
+defineEmits(['seckill', 'normal-voucher'])
 
 // 代金券列表（过滤已结束的秒杀券；isEnd 内部依赖 nowTs，computed 会随倒计时刷新）
 const activeVouchers = computed(() => props.vouchers.filter((v) => !isEnd(v)))

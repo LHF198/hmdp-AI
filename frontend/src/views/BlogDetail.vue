@@ -16,8 +16,13 @@
       <div class="header-share" v-else title="复制笔记链接分享" @click="share">...</div>
     </div>
 
+    <!-- 首屏加载骨架屏 -->
+    <div class="detail-body glass-card" v-if="loading">
+      <el-skeleton animated :rows="6" />
+    </div>
+
     <!-- 笔记不存在/加载失败时的错误空态（避免渲染 NaN 日期、空头像等残缺假页面） -->
-    <div class="detail-body" v-if="loadError">
+    <div class="detail-body" v-else-if="loadError">
       <EmptyState size="roomy">
         <div class="blog-missing">
           <div class="blog-missing-text">笔记不存在或已删除</div>
@@ -117,6 +122,7 @@ function formatContent(content) {
 const blog = ref({})
 const shop = ref({})
 const likes = ref([])
+const loading = ref(true) // 首屏加载骨架屏标记
 const loadError = ref(false) // 笔记加载失败（不存在/已删除）时切换到错误空态
 const user = ref({}) // 登录用户
 const followed = ref(false) // 是否关注了
@@ -191,6 +197,9 @@ function queryBlogById(id) {
     .catch((err) => {
       loadError.value = true
       ElMessage.error(err)
+    })
+    .finally(() => {
+      loading.value = false
     })
 }
 
@@ -367,9 +376,9 @@ function deleteBlog() {
   right: 12px;
   bottom: 12px;
   padding: 3px 10px;
-  border-radius: 12px;
-  background-color: rgba(0, 0, 0, 0.5); /* 保留半透明黑底，符合设计规范 */
-  color: #fff;
+  border-radius: var(--radius-sm);
+  background-color: var(--accent-weak);
+  color: var(--text-on-dark);
   font-size: 12px;
   z-index: 2;
 }
@@ -381,18 +390,18 @@ function deleteBlog() {
   width: 36px;
   height: 36px;
   border-radius: 50%;
-  background: rgba(0, 0, 0, 0.35);
-  color: #fff;
+  background: var(--accent-weak);
+  color: var(--text-on-dark);
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
   z-index: 3;
-  transition: background 0.2s ease;
+  transition: background var(--dur-base) ease;
   user-select: none;
 }
 .blog-detail-page .swiper-arrow:hover {
-  background: rgba(0, 0, 0, 0.55);
+  background: var(--accent);
 }
 .blog-detail-page .swiper-prev {
   left: 10px;
@@ -471,7 +480,7 @@ function deleteBlog() {
   display: flex;
   justify-content: center;
   padding: 15px 0;
-  border-top: 1px solid #f1f1f1;
+  border-top: 1px solid var(--divider);
   margin-top: 10px;
   color: var(--text-muted);
   cursor: pointer;

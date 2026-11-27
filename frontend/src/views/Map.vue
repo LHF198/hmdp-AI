@@ -51,7 +51,7 @@
 
       <!-- AK 缺失 / 加载失败提示 -->
       <div v-if="mapLoadError" class="map-error">
-        <el-icon :size="22" color="#e6a23c"><WarningFilled /></el-icon>
+        <el-icon :size="22" :color="BRAND_COLOR"><WarningFilled /></el-icon>
         <div style="margin-top: 4px">{{ mapLoadError }}</div>
         <div class="map-error-sub">
           请在 Map.vue 顶部配置百度地图 AK：<br />
@@ -82,7 +82,7 @@
 
       <!-- 空态 -->
       <div v-if="!loading && shops.length === 0" class="map-empty">
-        <el-icon :size="48" color="#ddd"><MapLocation /></el-icon><br />
+        <el-icon :size="48" :color="TEXT_SECONDARY"><MapLocation /></el-icon><br />
         该分类下暂无店铺
       </div>
     </div>
@@ -207,28 +207,27 @@ function queryCities() {
 function selectCity(c) {
   city.value = c
   cityStore.setCity(c)
-  applyCity()
+  applyFilters()
 }
 
-// 按当前城市过滤并重渲染地图
-function applyCity() {
+// 同步应用城市 + 分类筛选并重渲染地图（避免切城市后分类状态不同步）
+function applyFilters() {
   activeShop.value = null
-  shops.value =
+  const byCity =
     city.value === '全部' || !city.value
       ? allShops.value
       : allShops.value.filter((s) => s.city === city.value)
+  shops.value = activeType.value ? byCity.filter((s) => s.typeId === activeType.value) : byCity
   renderShops()
+}
+
+function applyCity() {
+  applyFilters()
 }
 
 function filterByType(typeId) {
   activeType.value = typeId
-  activeShop.value = null
-  const base =
-    city.value === '全部' || !city.value
-      ? allShops.value
-      : allShops.value.filter((s) => s.city === city.value)
-  shops.value = typeId ? base.filter((s) => s.typeId === typeId) : base
-  renderShops()
+  applyFilters()
 }
 
 // 把当前店铺列表渲染到百度地图上
@@ -374,10 +373,15 @@ onBeforeUnmount(() => {
 /* 顶部类型选择条 */
 .map-types {
   display: flex;
-  gap: 8px;
-  padding: 10px 12px;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-5);
   overflow-x: auto;
-  background: rgba(255, 255, 255, 0.85);
+  background: var(--surface-3);
+  -webkit-backdrop-filter: var(--blur-segment);
+  backdrop-filter: var(--blur-segment);
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius-lg);
+  margin-bottom: var(--space-3);
   position: relative;
   z-index: 5;
   flex-shrink: 0;
@@ -388,20 +392,24 @@ onBeforeUnmount(() => {
 .map-type {
   flex-shrink: 0;
   padding: 5px 14px;
-  border-radius: 16px;
+  border-radius: var(--radius-pill);
   font-size: 13px;
-  color: #555;
-  background: #f5f5f5;
+  color: var(--text-weak);
+  background: var(--surface-2);
+  border: 1px solid var(--border-2);
   cursor: pointer;
+  transition: background var(--dur-base) ease, color var(--dur-base) ease;
 }
 .map-type.active {
   background: var(--brand);
-  color: #fff;
+  border-color: var(--brand);
+  color: var(--brand-on);
 }
 .city-type {
   display: flex;
   align-items: center;
-  background: #ffe8e0;
+  background: var(--brand-weak);
+  border-color: var(--brand-border);
   color: var(--brand);
 }
 .city-label {
@@ -421,7 +429,8 @@ onBeforeUnmount(() => {
   min-height: 0;
   margin-bottom: 8vh;
   overflow: hidden;
-  background: #e8e8e8;
+  border-radius: var(--radius-lg);
+  background: var(--surface-inset);
 }
 .map-container {
   width: 100%;
@@ -436,8 +445,10 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(255, 255, 255, 0.9);
-  color: #999;
+  background: var(--surface-3);
+  -webkit-backdrop-filter: var(--blur-panel);
+  backdrop-filter: var(--blur-panel);
+  color: var(--text-muted);
   font-size: 14px;
   z-index: 20;
 }
@@ -446,11 +457,14 @@ onBeforeUnmount(() => {
   left: 50%;
   top: 50%;
   transform: translate(-50%, -50%);
-  background: rgba(255, 255, 255, 0.97);
+  background: var(--surface-3);
+  -webkit-backdrop-filter: var(--blur-segment);
+  backdrop-filter: var(--blur-segment);
+  border: 1px solid var(--border-3);
   padding: 18px 26px;
-  border-radius: 12px;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
-  color: #666;
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-4);
+  color: var(--text-weak);
   font-size: 14px;
   text-align: center;
   z-index: 15;
@@ -458,7 +472,7 @@ onBeforeUnmount(() => {
 }
 .map-error-sub {
   font-size: 12px;
-  color: #999;
+  color: var(--text-muted);
   margin-top: 8px;
   line-height: 1.7;
 }
@@ -467,10 +481,10 @@ onBeforeUnmount(() => {
   top: 8px;
   left: 50%;
   transform: translateX(-50%);
-  background: rgba(0, 0, 0, 0.45);
-  color: #fff;
+  background: var(--accent-weak);
+  color: var(--text-on-dark);
   font-size: 11px;
-  border-radius: 12px;
+  border-radius: var(--radius-pill);
   padding: 3px 12px;
   z-index: 5;
 }
@@ -482,10 +496,13 @@ onBeforeUnmount(() => {
   right: 12px;
   bottom: 14px;
   z-index: 10;
-  background: rgba(255, 255, 255, 0.96);
-  border-radius: 14px;
+  background: var(--surface-3);
+  -webkit-backdrop-filter: var(--blur-segment);
+  backdrop-filter: var(--blur-segment);
+  border: 1px solid var(--border-3);
+  border-radius: var(--radius-md);
   padding: 14px;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.15);
+  box-shadow: var(--shadow-4);
   display: flex;
   align-items: center;
   gap: 12px;
@@ -498,14 +515,14 @@ onBeforeUnmount(() => {
 .shop-card .card-title {
   font-size: 16px;
   font-weight: 700;
-  color: #1a1a1a;
+  color: var(--text-strong);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .shop-card .card-sub {
   font-size: 12px;
-  color: #999;
+  color: var(--text-muted);
   margin-top: 3px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -515,14 +532,14 @@ onBeforeUnmount(() => {
   vertical-align: -2px;
 }
 .shop-card .card-arrow {
-  color: #bbb;
+  color: var(--text-muted);
   font-size: 18px;
 }
 .shop-card .card-close {
   position: absolute;
   right: 8px;
   top: 6px;
-  color: #ccc;
+  color: var(--text-muted);
   font-size: 14px;
   cursor: pointer;
   padding: 2px;
@@ -534,7 +551,7 @@ onBeforeUnmount(() => {
   top: 45%;
   transform: translateY(-50%);
   text-align: center;
-  color: #999;
+  color: var(--text-muted);
   font-size: 14px;
   z-index: 4;
 }

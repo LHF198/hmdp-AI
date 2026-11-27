@@ -1,0 +1,18 @@
+{
+  "recommendations": [
+    "Vue.volar",
+    "vscjava.vscode-java-pack",
+    "vscjava.vscode-java-test",
+    "vscjava.vscode-lombok",
+    "vmware.vscode-boot-dev-pack",
+    "dbaeumer.vscode-eslint",
+    "esbenp.prettier-vscode",
+    "redhat.vscode-yaml",
+    "redhat.vscode-xml",
+    "editorconfig.editorconfig",
+    "humao.rest-client"
+  ],
+  "unwantedRecommendations": [
+    "octref.vetur"
+  ]
+}

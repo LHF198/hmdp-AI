@@ -11,6 +11,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.web.method.HandlerMethod;
 
+import com.hmdp.ai.controller.ChatController;
+import com.hmdp.ai.service.AssistantService;
 import com.hmdp.annotation.Anonymous;
 import com.hmdp.dto.UserDTO;
 
@@ -123,5 +125,29 @@ class LoginInterceptorTest {
 
         assertTrue(pass);
         verify(response, never()).setStatus(401);
+    }
+
+    // ==================== ChatController 鉴权边界 ====================
+
+    @Test
+    void chatController_streamRequiresLogin_healthAllowsAnonymous() throws Exception {
+        ChatController chatController = new ChatController(mock(AssistantService.class));
+        HandlerMethod streamMethod = new HandlerMethod(
+                chatController,
+                ChatController.class.getMethod("chatStreamGet", String.class, String.class));
+        HandlerMethod healthMethod = new HandlerMethod(
+                chatController,
+                ChatController.class.getMethod("health"));
+
+        // 未登录：chatStreamGet 返回 401，health 匿名放行
+        assertFalse(interceptor.preHandle(request, response, streamMethod));
+        verify(response).setStatus(401);
+        assertTrue(interceptor.preHandle(request, response, healthMethod));
+
+        // 登录后：chatStreamGet 放行
+        UserDTO user = new UserDTO();
+        user.setId(7L);
+        UserHolder.saveUser(user);
+        assertTrue(interceptor.preHandle(request, response, streamMethod));
     }
 }

@@ -50,4 +50,4 @@ app:
     rag:
       # 生产：向量快照持久化到普通 Redis（无需 RediSearch/Redis Stack），
       # 解决文件快照依赖工作目录、容器重建/发版丢失、多实例不一致三个问题
-      store: redis
+      store: ${HMDP_RAG_STORE:redis}

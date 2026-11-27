@@ -5,79 +5,40 @@
    - 配色变量已上移至 styles/tokens.css（--ai-*），并由紫蓝色系并入品牌橙色系；
      此文件只负责布局与结构，不再自带 :root 变量块 */
 
-/* Full page layout */
+/* Full page layout（贴合 #app 外壳铺满，消除大框套小框的冗余嵌套感） */
 .ai-page-root {
   margin: 0;
   font-family: var(--font-sans);
-  background: linear-gradient(
-    145deg,
-    #f6efe9 0%,
-    #fbf7f4 45%,
-    #f3ece6 100%
-  );
-  min-height: 100vh;
+  background: transparent;
+  min-height: auto;
   display: flex;
   justify-content: center;
-  align-items: center;
-  padding: 36px 16px;
+  align-items: stretch;
+  padding: 0;
   box-sizing: border-box;
   color: var(--ai-text-primary);
   position: relative;
-  overflow: hidden;
-}
-
-.ai-page-root::before,
-.ai-page-root::after {
-  content: "";
-  position: absolute;
-  border-radius: 50%;
-  filter: blur(100px);
-  z-index: -1;
-  opacity: 0.65;
-}
-
-.ai-page-root::before {
-  width: 420px;
-  height: 420px;
-  background: radial-gradient(
-    circle at 20% 20%,
-    rgba(255, 122, 69, 0.32),
-    rgba(195, 206, 255, 0.1)
-  );
-  top: -140px;
-  right: -160px;
-}
-
-.ai-page-root::after {
-  width: 360px;
-  height: 360px;
-  background: radial-gradient(
-    circle at 80% 80%,
-    rgba(168, 192, 255, 0.28),
-    rgba(237, 240, 255, 0.1)
-  );
-  bottom: -120px;
-  left: -120px;
 }
 
 .ai-page-inner {
   width: 100%;
-  max-width: 440px;
   display: flex;
   justify-content: center;
-  align-items: center;
+  align-items: stretch;
 }
 
 .ai-page-card {
-  width: min(440px, 100%);
+  width: 100%;
   margin: 0 auto;
-  height: min(92vh, 760px);
+  height: calc(100vh - 2 * var(--app-gutter) - 72px);
+  min-height: 480px;
+  max-height: 780px;
   display: flex;
   flex-direction: column;
   background: var(--ai-app-bg);
-  border-radius: var(--radius-xl);
+  border-radius: var(--radius-lg);
   border: 1px solid var(--ai-border-color);
-  box-shadow: var(--ai-shadow);
+  box-shadow: var(--shadow-3);
   backdrop-filter: blur(18px) saturate(160%);
   -webkit-backdrop-filter: blur(18px) saturate(160%);
   overflow: hidden;
@@ -357,21 +318,13 @@
 @media (max-width: 720px) {
   .ai-page-root {
     align-items: stretch;
-    padding: 18px 12px;
-  }
-
-  .ai-page-root::before,
-  .ai-page-root::after {
-    width: 280px;
-    height: 280px;
-    filter: blur(90px);
-    opacity: 0.6;
+    padding: 0;
   }
 
   .ai-page-card {
-    height: auto;
-    min-height: calc(100vh - 36px);
-    border-radius: 22px;
+    height: calc(100vh - 2 * var(--app-gutter) - 72px);
+    min-height: 460px;
+    border-radius: var(--radius-lg);
   }
 }
 
@@ -415,7 +368,7 @@
 
 @media (max-width: 420px) {
   .ai-page-root {
-    padding: 12px 10px;
+    padding: 0;
   }
 
   .ai-page-inner {
@@ -423,8 +376,8 @@
   }
 
   .ai-page-card {
-    border-radius: var(--radius-lg);
-    min-height: calc(100vh - 24px);
+    border-radius: var(--radius-md);
+    height: calc(100vh - 2 * var(--app-gutter) - 72px);
   }
 
   .ai-chat-header {
@@ -477,3 +430,133 @@
 
 /* 说明：此前这里有一条 `max-width: 440px !important` 用于对抗 glass.css 的全局 #app 宽度规则。
    glass.css 已退役，AI 页不再与全局外壳争抢宽度，宽度约束已合并进上方 .ai-page-card 定义。 */
+
+/* ---------- 登录后使用提示条 & 快捷提问 ---------- */
+.ai-auth-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-4) var(--space-5);
+  border-radius: var(--radius-md);
+  background: var(--brand-weak);
+  border: 1px solid var(--brand-border);
+}
+
+.ai-auth-banner-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ai-auth-banner-text strong {
+  font-size: 13px;
+  color: var(--text-strong);
+}
+
+.ai-auth-banner-text span {
+  font-size: 12px;
+  color: var(--text-weak);
+}
+
+.ai-quick-prompts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  padding-left: 54px;
+}
+
+.ai-quick-chip {
+  border: 1px solid var(--brand-border);
+  background: var(--surface-3);
+  color: var(--text-strong);
+  border-radius: var(--radius-pill);
+  padding: 6px 12px;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background var(--dur-base) var(--ease), transform var(--dur-fast) var(--ease);
+}
+
+.ai-quick-chip:hover {
+  background: var(--brand-weak);
+  transform: translateY(-1px);
+}
+
+/* ---------- 安全 Markdown 内容与流式光标 ---------- */
+.ai-md-body {
+  width: 100%;
+  white-space: normal;
+  line-height: 1.55;
+}
+
+.ai-md-p {
+  margin: 0;
+}
+
+.ai-md-p + .ai-md-p {
+  margin-top: 4px;
+}
+
+.ai-md-gap {
+  height: 6px;
+}
+
+.ai-md-list {
+  margin: 4px 0;
+  padding-left: 18px;
+}
+
+.ai-md-list li + li {
+  margin-top: 2px;
+}
+
+.ai-md-inline-code {
+  padding: 1px 5px;
+  border-radius: 6px;
+  background: var(--surface-inset);
+  color: var(--text-strong);
+  font-size: 12px;
+}
+
+.ai-stream-cursor {
+  display: inline-block;
+  width: 2px;
+  height: 14px;
+  margin-left: 3px;
+  vertical-align: text-bottom;
+  background: var(--brand);
+  animation: ai-cursor-blink 0.9s steps(2, start) infinite;
+}
+
+@keyframes ai-cursor-blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0;
+  }
+}
+
+.ai-msg-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: var(--space-2);
+}
+
+.ai-copy-btn {
+  border: 1px solid var(--border-2);
+  background: var(--surface-2);
+  color: var(--text-muted);
+  border-radius: var(--radius-pill);
+  padding: 2px 9px;
+  font-size: 11px;
+  cursor: pointer;
+  transition: color var(--dur-base) ease, background var(--dur-base) ease;
+}
+
+.ai-copy-btn:hover {
+  color: var(--brand);
+  background: var(--brand-weak);
+}

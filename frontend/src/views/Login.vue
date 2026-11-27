@@ -14,26 +14,22 @@
         </div>
 
         <div class="form-gap"></div>
-        <el-input placeholder="请输入验证码" v-model="form.code"> </el-input>
+        <el-input placeholder="请输入验证码" v-model="form.code" @keyup.enter="login"> </el-input>
         <div class="form-tip">未注册的手机号码验证后自动创建账户</div>
-        <el-button class="login-btn" type="primary" @click="login">
-          登录
+        <el-button class="login-btn" type="primary" :loading="submitting" @click="login">
+          {{ submitting ? '登录中...' : '登录' }}
         </el-button>
         <div class="form-right">
           <a href="/app/login2" @click.prevent="goPassword">密码登录</a>
         </div>
       </div>
       <div class="login-radio">
-        <div>
-          <input id="agree" type="radio" name="readed" v-model="radio" value="1" />
-          <label for="agree"></label>
-        </div>
-        <div>
+        <el-checkbox v-model="agreed" size="small" class="agree-checkbox">
           我已阅读并同意
-          <a href="javascript:void(0)"> 《黑马点评用户服务协议》</a>、
-          <a href="javascript:void(0)">《隐私政策》</a>
+          <a href="javascript:void(0)" @click.stop>《黑马点评用户服务协议》</a>、
+          <a href="javascript:void(0)" @click.stop>《隐私政策》</a>
           等，接受免除或者限制责任、诉讼管辖约定等粗体标示条款
-        </div>
+        </el-checkbox>
       </div>
     </div>
   </div>
@@ -46,12 +42,13 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { userApi } from '@/api/user'
 import { useUserStore } from '@/stores/user'
-import { loginRedirectUrl } from '@/utils/date'
+import { loginRedirectRoute } from '@/utils/date'
 
 const router = useRouter()
 const userStore = useUserStore()
 
-const radio = ref('')
+const agreed = ref(false)
+const submitting = ref(false)
 const disabled = ref(false) // 发送短信按钮
 const codeBtnMsg = ref('发送验证码') // 发送短信按钮提示
 const form = ref({})
@@ -60,7 +57,8 @@ let countdownTask = null // 倒计时定时器（组件卸载时清理）
 let resetTask = null // 按钮重置定时器（组件卸载时清理）
 
 function login() {
-  if (!radio.value) {
+  if (submitting.value) return
+  if (!agreed.value) {
     ElMessage.error('请先确认阅读用户协议！')
     return
   }
@@ -68,6 +66,7 @@ function login() {
     ElMessage.error('手机号和验证码不能为空！')
     return
   }
+  submitting.value = true
   userApi
     .login(form.value)
     .then(({ data }) => {
@@ -75,10 +74,13 @@ function login() {
         // 保存用户信息到 session（与旧页面共用存储）
         userStore.setToken(data)
       }
-      // 返回触发登录的来源页（无来源页则回首页）
-      location.href = loginRedirectUrl()
+      // SPA 路由平滑跳转来源页（避免整页白屏重载）
+      router.replace(loginRedirectRoute())
     })
     .catch((err) => ElMessage.error(err))
+    .finally(() => {
+      submitting.value = false
+    })
 }
 
 function goBack() {
@@ -157,7 +159,13 @@ onUnmounted(() => {
 }
 .form-right {
   text-align: right;
-  color: #333333;
+  color: var(--text-strong);
   margin: 5px 0;
+}
+.agree-checkbox {
+  width: 100%;
+  white-space: normal;
+  line-height: 1.5;
+  align-items: flex-start;
 }
 </style>

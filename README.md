@@ -95,7 +95,8 @@ src/main/resources/
 ### AI 探店助手
 - 智能问答（OpenAI 协议兼容模型，支持流式 SSE 输出）
 - 多轮会话记忆（**Redis 持久化**，TTL 可配，可切换进程内存）
-- RAG 知识库增强（启动时将 `knowledge/*.md` 向量化入内存向量库）
+- RAG 知识库增强（`knowledge/*.md` 支持内存检索＋文件/Redis 快照，以及独立 PostgreSQL＋pgvector）
+- [pgvector 启用、数据源隔离与测试说明](docs/pgvector-handoff.md)：业务数据和事务继续使用 MySQL
 - 业务工具调用（模型自动查询店铺 / 优惠券回答实时数据问题）
 
 ## API 概览
@@ -162,8 +163,8 @@ src/main/resources/
 ### AI 助手 `/api/ai`
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| GET | `/api/ai/chat/stream` | 流式问答（纯文本流，逐字渲染） |
-| GET | `/api/ai/health` | 健康检查 |
+| GET | `/api/ai/chat/stream` | 流式问答（需登录；按服务端 userId 隔离会话记忆，TTL 默认 1 天，纯文本流逐字渲染） |
+| GET | `/api/ai/health` | 健康检查（匿名放行） |
 
 ### 关注 `/follow`
 | 方法 | 路径 | 说明 |

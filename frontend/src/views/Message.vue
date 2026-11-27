@@ -125,8 +125,8 @@ function goBack() {
 }
 </script>
 
-<style>
-/* 消息列表样式（从旧 message.html 内联样式迁移，保持视觉一致） */
+<style scoped>
+/* 消息列表样式（使用 tokens.css 变量与 scoped 作用域隔离） */
 .msg-list {
   padding: 10px 14px;
 }
@@ -134,11 +134,12 @@ function goBack() {
   display: flex;
   align-items: center;
   gap: 12px;
-  background: rgba(255, 255, 255, 0.85);
-  border-radius: 12px;
+  background: var(--surface-3);
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius-sm);
   padding: 12px;
   margin-bottom: 10px;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.05);
+  box-shadow: var(--shadow-1);
   cursor: pointer;
 }
 .msg-item img {
@@ -146,7 +147,7 @@ function goBack() {
   height: 44px;
   border-radius: 50%;
   flex-shrink: 0;
-  background: #eee;
+  background: var(--surface-inset);
 }
 .msg-body {
   flex: 1;
@@ -160,17 +161,17 @@ function goBack() {
 .msg-nick {
   font-size: 15px;
   font-weight: 600;
-  color: #1a1a1a;
+  color: var(--text-strong);
 }
 .msg-time {
   font-size: 12px;
-  color: #999;
+  color: var(--text-muted);
   flex-shrink: 0;
   margin-left: 8px;
 }
 .msg-content {
   font-size: 13px;
-  color: #555;
+  color: var(--text-weak);
   margin-top: 4px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -178,7 +179,7 @@ function goBack() {
 }
 .msg-ref {
   font-size: 12px;
-  color: #999;
+  color: var(--text-muted);
   margin-top: 4px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -186,18 +187,14 @@ function goBack() {
 }
 .msg-empty {
   text-align: center;
-  color: #999;
+  color: var(--text-muted);
   font-size: 14px;
   padding: 60px 0;
 }
 .msg-empty i {
   font-size: 48px;
-  color: #ddd;
+  color: var(--text-muted);
   display: block;
   margin-bottom: 12px;
-}
-.el-tabs__header {
-  margin: 0;
-  background: rgba(255, 255, 255, 0.85);
 }
 </style>

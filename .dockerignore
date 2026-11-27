@@ -1,0 +1,12 @@
+target
+frontend
+.git
+.idea
+.vscode
+.playwright-cli
+logs
+output
+data
+*.log
+.DS_Store
+.env

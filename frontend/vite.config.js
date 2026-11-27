@@ -82,6 +82,22 @@ export default defineConfig(({ command, mode }) => {
     build: {
       outDir: fileURLToPath(new URL('./html/dist/app', import.meta.url)),
       emptyOutDir: true,
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (!id.includes('node_modules')) return
+            if (id.includes('element-plus') || id.includes('@element-plus')) {
+              return 'element-plus'
+            }
+            if (id.includes('vue-router') || id.includes('pinia') || id.includes('/vue/') || id.includes('@vue/')) {
+              return 'vue-vendor'
+            }
+            if (id.includes('axios')) {
+              return 'axios'
+            }
+          },
+        },
+      },
     },
   }
 })

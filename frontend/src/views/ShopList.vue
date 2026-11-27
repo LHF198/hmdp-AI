@@ -89,6 +89,10 @@
           </div>
         </div>
       </div>
+      <div class="shop-list-tail" v-if="shops.length > 0">
+        <span v-if="loadingMore" class="shop-tail-loading">正在加载更多商铺...</span>
+        <span v-else-if="!hasMore">已经到底啦</span>
+      </div>
     </div>
     <AiLauncher />
   </div>
@@ -112,6 +116,8 @@ const cityStore = useCityStore()
 
 const shops = ref([]) // 商店列表
 const loaded = ref(false) // 首次查询是否完成（用于空态展示）
+const loadingMore = ref(false) // 分页加载在途标记
+const hasMore = ref(true) // 是否仍有下一页
 const isReachBottom = ref(false)
 const typeName = ref('')
 const openSort = ref('') // 当前展开的排序下拉项
@@ -160,6 +166,8 @@ function loadFromQuery() {
   params.value.isAsc = true
   shops.value = []
   isReachBottom.value = false
+  loadingMore.value = false
+  hasMore.value = true
   loaded.value = false
   params.value.typeId = route.query.type
   searchKey.value = decodeURIComponent((route.query.search || '').toString())
@@ -210,14 +218,17 @@ function queryShops() {
   shopApi[url](p)
     .then(({ data }) => {
       loaded.value = true
-      if (!data) {
+      loadingMore.value = false
+      if (!data || data.length === 0) {
+        hasMore.value = false
         return
       }
-      data.forEach((s) => (s.images = s.images.split(',')[0]))
+      data.forEach((s) => (s.images = (s.images || '').split(',')[0]))
       shops.value = shops.value.concat(data)
     })
     .catch((err) => {
       loaded.value = true
+      loadingMore.value = false
       console.log(err)
       ElMessage.error(err)
     })
@@ -250,6 +261,8 @@ function applySort(field, isAsc) {
   shops.value = []
   openSort.value = ''
   isReachBottom.value = false
+  loadingMore.value = false
+  hasMore.value = true
   queryShops()
 }
 
@@ -267,6 +280,10 @@ function onScroll(e) {
   const scrollHeight = e.target.scrollHeight
   if (scrollTop + offsetHeight + 1 > scrollHeight && !isReachBottom.value) {
     isReachBottom.value = true
+    if (!loaded.value || loadingMore.value || !hasMore.value) {
+      return
+    }
+    loadingMore.value = true
     params.value.current++
     queryShops()
   } else {
@@ -298,5 +315,14 @@ function onScroll(e) {
   flex-direction: column;
   justify-content: center;
   gap: 8px;
+}
+.shop-list-tail {
+  text-align: center;
+  padding: var(--space-4) 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.shop-tail-loading {
+  color: var(--brand);
 }
 </style>

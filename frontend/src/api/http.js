@@ -1,9 +1,13 @@
 import axios from 'axios'
 
-// 由 main.js 注入 router 实例（避免 api 层与 router 循环依赖）
+// 由 main.js 注入 router 与 auth 清理回调（避免 api 层与 router/store 循环依赖）
 let _router = null
+let _onAuthClear = null
 export function setRouter(router) {
   _router = router
+}
+export function setAuthClearHandler(handler) {
+  _onAuthClear = handler
 }
 
 const http = axios.create({
@@ -50,6 +54,9 @@ http.interceptors.response.use(
     // 记录来源页后跳转（登录成功后可返回原页面），并清理失效 token
     if (status === 401) {
       sessionStorage.removeItem('token')
+      if (_onAuthClear) {
+        _onAuthClear()
+      }
       sessionStorage.setItem('login_from', location.pathname + location.search)
       setTimeout(() => {
         if (_router) _router.push('/login')

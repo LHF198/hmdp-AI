@@ -1,0 +1,95 @@
+services:
+  redis:
+    image: redis:7
+    container_name: hmdp-redis
+    command: redis-server --appendonly yes
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - hmdp_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  pgvector:
+    image: pgvector/pgvector:pg17
+    container_name: hmdp-pgvector
+    environment:
+      POSTGRES_DB: hmdp_vector
+      POSTGRES_USER: hmdp
+      POSTGRES_PASSWORD: ${HMDP_PG_PASSWORD:-hmdp_dev_password}
+    ports:
+      - "5432:5432"
+    volumes:
+      - hmdp_pgvector_data:/var/lib/postgresql/data
+      - ./docker/pgvector/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hmdp -d hmdp_vector"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  backend:
+    build: .
+    container_name: hmdp-backend
+    restart: unless-stopped
+    ports:
+      - "8081:8081"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      SPRING_PROFILES_ACTIVE: prod
+      HMDP_DB_URL: ${HMDP_DB_URL:-jdbc:mysql://host.docker.internal:3306/hmdp?useUnicode=true&characterEncoding=utf-8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true}
+      HMDP_DB_USERNAME: ${HMDP_DB_USERNAME:-root}
+      HMDP_DB_PASSWORD: ${HMDP_DB_PASSWORD}
+      HMDP_REDIS_HOST: redis
+      HMDP_REDIS_PORT: 6379
+      HMDP_REDIS_DATABASE: ${HMDP_REDIS_DATABASE:-1}
+      HMDP_RAG_STORE: ${HMDP_RAG_STORE:-pgvector}
+      HMDP_PG_URL: jdbc:postgresql://pgvector:5432/hmdp_vector
+      HMDP_PG_USERNAME: hmdp
+      HMDP_PG_PASSWORD: ${HMDP_PG_PASSWORD:-hmdp_dev_password}
+      HMDP_UPLOAD_DIR: /app/uploads/
+      APP_DEMO_ECHO_CODE: ${HMDP_DEMO_ECHO_CODE:-true}
+      TZ: Asia/Shanghai
+    volumes:
+      - ./frontend/html/hmdp/imgs:/app/uploads
+    depends_on:
+      redis:
+        condition: service_healthy
+      pgvector:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8081/actuator/health | grep -q '\"status\":\"UP\"'"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 30s
+
+  frontend:
+    build: ./frontend
+    container_name: hmdp-frontend
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./frontend/html/hmdp/imgs:/usr/share/nginx/html/hmdp/imgs:ro
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/ >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  hmdp_redis_data:
+  hmdp_pgvector_data:

@@ -193,7 +193,15 @@ public class CacheClient {
         }
         R r = null;
         try {
-            // 4.3.查询数据库（重试超时未拿到锁时降级为直接查询，保证可用性）
+            // 4.3.二次检查缓存：无论刚刚获得锁（可能别人已重建好）还是超时降级前，先再读一次 Redis
+            String recheckJson = stringRedisTemplate.opsForValue().get(key);
+            if (StrUtil.isNotBlank(recheckJson)) {
+                return JSONUtil.toBean(recheckJson, type);
+            }
+            if (recheckJson != null) {
+                return null;
+            }
+            // 4.4.确认仍未命中后再查数据库（超时未拿到锁时降级为直查，保证可用性）
             r = dbFallback.apply(id);
             // 5.不存在，返回错误
             if (r == null) {

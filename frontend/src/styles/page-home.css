@@ -318,6 +318,11 @@
 }
 
 /* ---------- 瀑布流加载尾巴（触底加载中 / 到底提示） ---------- */
+.blog-scroll-sentinel {
+  grid-column: 1 / -1;
+  height: 1px;
+}
+
 .blog-list-tail {
   grid-column: 1 / -1;
   text-align: center;

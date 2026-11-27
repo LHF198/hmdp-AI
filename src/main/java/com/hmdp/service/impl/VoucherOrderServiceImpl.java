@@ -1,10 +1,16 @@
 package com.hmdp.service.impl;
 
+import java.net.ConnectException;
+import java.net.SocketTimeoutException;
+import java.sql.SQLNonTransientConnectionException;
+import java.sql.SQLRecoverableException;
+import java.sql.SQLTransientException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -14,6 +20,12 @@ import java.util.stream.Collectors;
 import org.redisson.api.RLock;
 import org.redisson.api.RedissonClient;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.dao.QueryTimeoutException;
+import org.springframework.dao.TransientDataAccessException;
+import org.springframework.data.redis.RedisConnectionFailureException;
+import org.springframework.data.redis.RedisSystemException;
 import org.springframework.data.redis.connection.stream.Consumer;
 import org.springframework.data.redis.connection.stream.MapRecord;
 import org.springframework.data.redis.connection.stream.ReadOffset;
@@ -144,19 +156,52 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
     }
 
     private static final DefaultRedisScript<Long> SECKILL_SCRIPT;
+    private static final DefaultRedisScript<Long> DLQ_TRANSFER_SCRIPT;
 
     static {
         SECKILL_SCRIPT = new DefaultRedisScript<>();
         SECKILL_SCRIPT.setLocation(new ClassPathResource("seckill.lua"));
         SECKILL_SCRIPT.setResultType(Long.class);
+
+        DLQ_TRANSFER_SCRIPT = new DefaultRedisScript<>();
+        DLQ_TRANSFER_SCRIPT.setLocation(new ClassPathResource("dlq_transfer.lua"));
+        DLQ_TRANSFER_SCRIPT.setResultType(Long.class);
     }
 
     /**
-     * pending 消息最大重试次数，超过后移入死信队列，防止单条坏消息永久阻塞消费流水线
+     * pending 消息最大连续非瞬态失败次数，超过后原子移入死信队列并确认原消息
      */
-    private static final int MAX_PENDING_RETRY = 3;
+    static final int MAX_PENDING_RETRY = 3;
     /**
-     * 记录每条 pending 消息的处理失败次数（key: Redis Stream 消息 id）
+     * 每轮主循环最多处理的 pending 消息数，避免故障消息永久饿死新消息
+     */
+    static final int MAX_PENDING_PER_ROUND = 10;
+    /**
+     * 单次启动/循环最多连续拉取的 pending 批次数
+     */
+    static final int MAX_PENDING_BATCHES_PER_DRAIN = 5;
+
+    /**
+     * 订单异步消费结果
+     */
+    enum OrderConsumeOutcome {
+        CREATED,
+        ALREADY_EXISTS_SAME_ORDER,
+        CONFLICT_DUPLICATE_USER_VOUCHER,
+        DB_STOCK_EXHAUSTED
+    }
+
+    /**
+     * 分布式锁短暂不可得异常（属于可恢复依赖竞争，保留在 pending 重试）
+     */
+    static class OrderLockAcquireException extends RuntimeException {
+        OrderLockAcquireException(String message) {
+            super(message);
+        }
+    }
+
+    /**
+     * 记录每条 pending 消息的非瞬态失败次数（key: Redis Stream 消息 id）
      */
     private final Map<String, Integer> pendingRetryCount = new ConcurrentHashMap<>();
 
@@ -173,7 +218,7 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
 
     @PostConstruct
     private void init() {
-        // 确保 Stream 和消费者组存在（Redis 重启后自动创建）
+        // 确保 Stream 和消费者组存在（明确从 0-0 起点建组，避免跳过已有未消费消息）
         ensureStreamGroup();
         SECKILL_ORDER_EXECUTOR.submit(new VoucherOrderHandler());
     }
@@ -184,22 +229,33 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
         SECKILL_ORDER_EXECUTOR.shutdownNow();
     }
 
-    private void ensureStreamGroup() {
+    void ensureStreamGroup() {
         try {
-            // 检查消费者组是否存在
             StreamInfo.XInfoGroups groups = stringRedisTemplate.opsForStream().groups(SeckillConstants.STREAM_ORDERS);
-            boolean groupExists = groups.stream().anyMatch(g -> SeckillConstants.STREAM_GROUP.equals(g.groupName()));
+            boolean groupExists = groups != null && groups.stream()
+                    .anyMatch(g -> SeckillConstants.STREAM_GROUP.equals(g.groupName()));
             if (!groupExists) {
-                stringRedisTemplate.opsForStream().createGroup(SeckillConstants.STREAM_ORDERS, SeckillConstants.STREAM_GROUP);
-                log.info("创建消费者组 {} 成功", SeckillConstants.STREAM_GROUP);
+                stringRedisTemplate.opsForStream().createGroup(
+                        SeckillConstants.STREAM_ORDERS,
+                        ReadOffset.from("0-0"),
+                        SeckillConstants.STREAM_GROUP);
+                log.info("创建消费者组 {} 成功（起点 0-0）", SeckillConstants.STREAM_GROUP);
             }
         } catch (Exception e) {
-            // Stream 不存在，创建 Stream 和消费者组
+            if (isBusyGroupException(e)) {
+                return;
+            }
+            // Stream 可能尚未创建，尝试显式从 0-0 创建消费者组（Spring Data Redis 默认 MKSTREAM）
             try {
-                stringRedisTemplate.opsForStream().createGroup(SeckillConstants.STREAM_ORDERS, SeckillConstants.STREAM_GROUP);
-                log.info("创建 Stream 和消费者组 {} 成功", SeckillConstants.STREAM_GROUP);
+                stringRedisTemplate.opsForStream().createGroup(
+                        SeckillConstants.STREAM_ORDERS,
+                        ReadOffset.from("0-0"),
+                        SeckillConstants.STREAM_GROUP);
+                log.info("创建 Stream 和消费者组 {} 成功（起点 0-0）", SeckillConstants.STREAM_GROUP);
             } catch (Exception ex) {
-                log.warn("初始化消费者组失败，将在后台线程中重试: {}", ex.getMessage());
+                if (!isBusyGroupException(ex)) {
+                    log.warn("初始化消费者组失败，将在后台消费循环中重试: {}", ex.getMessage());
+                }
             }
         }
     }
@@ -208,165 +264,376 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
 
         @Override
         public void run() {
-            // 应用关闭（shutdownNow）时中断标志被设置，循环退出
+            // 启动先主动消化历史 pending，不依赖后续新消息异常才触发
+            safeDrainPendingOnStartup();
             while (!Thread.currentThread().isInterrupted()) {
                 try {
-                    // 1.获取消息队列中的订单信息 XREADGROUP GROUP g1 c1 COUNT 10 BLOCK 2000 STREAMS s1 >
-                    // 批量拉取减少 Redis 往返，提升消费吞吐（单线程下从每条 1 次往返降为每 10 条 1 次）
-                    List<MapRecord<String, Object, Object>> list = stringRedisTemplate.opsForStream().read(
-                            Consumer.from(SeckillConstants.STREAM_GROUP, SeckillConstants.STREAM_CONSUMER),
-                            StreamReadOptions.empty().count(10).block(Duration.ofSeconds(2)),
-                            StreamOffset.create(SeckillConstants.STREAM_ORDERS, ReadOffset.lastConsumed())
-                    );
-                    // 2.判断订单信息是否为空
-                    if (list == null || list.isEmpty()) {
-                        // 如果为null，说明没有消息，继续下一次循环
-                        continue;
-                    }
-                    // 3.逐条处理本批消息：任一失败会进入 catch -> handlePendingList 兜底重试
-                    for (MapRecord<String, Object, Object> record : list) {
-                        // 解析数据
-                        Map<Object, Object> value = record.getValue();
-                        VoucherOrder voucherOrder = BeanUtil.fillBeanWithMap(value, new VoucherOrder(), true);
-                        // 3.1.创建订单
-                        createVoucherOrder(voucherOrder);
-                        // 3.2.确认消息 XACK
-                        stringRedisTemplate.opsForStream().acknowledge(SeckillConstants.STREAM_ORDERS, SeckillConstants.STREAM_GROUP, record.getId());
-                    }
+                    // 1.每轮给予有上限的 pending 恢复机会，再拉取新消息，避免故障消息饿死新消息
+                    drainPendingBatch(MAX_PENDING_PER_ROUND);
+                    pollNewBatch();
                 } catch (Exception e) {
-                    log.error("处理订单异常", e);
-                    handlePendingList();
+                    if (isNoGroupException(e)) {
+                        log.warn("检测到 Stream 或消费者组 {} 缺失，尝试重建并退避", SeckillConstants.STREAM_GROUP);
+                        ensureStreamGroup();
+                    } else {
+                        log.error("秒杀订单消费循环异常，退避后继续", e);
+                    }
+                    sleepQuietly(1000L);
                 }
             }
         }
 
-        private void handlePendingList() {
-            // 应用关闭（shutdownNow）时中断标志被设置，循环退出
-            while (!Thread.currentThread().isInterrupted()) {
-                MapRecord<String, Object, Object> record = null;
-                try {
-                    // 1.获取pending-list中的订单信息 XREADGROUP GROUP g1 c1 COUNT 1 BLOCK 2000 STREAMS s1 0
-                    List<MapRecord<String, Object, Object>> list = stringRedisTemplate.opsForStream().read(
-                            Consumer.from(SeckillConstants.STREAM_GROUP, SeckillConstants.STREAM_CONSUMER),
-                            StreamReadOptions.empty().count(1),
-                            StreamOffset.create(SeckillConstants.STREAM_ORDERS, ReadOffset.from("0"))
-                    );
-                    // 2.判断订单信息是否为空
-                    if (list == null || list.isEmpty()) {
-                        // 如果为null，说明没有异常消息，结束循环
-                        break;
-                    }
-                    // 解析数据
-                    record = list.get(0);
-                    Map<Object, Object> value = record.getValue();
-                    VoucherOrder voucherOrder = BeanUtil.fillBeanWithMap(value, new VoucherOrder(), true);
-                    // 3.创建订单
-                    createVoucherOrder(voucherOrder);
-                    // 4.确认消息 XACK
-                    stringRedisTemplate.opsForStream().acknowledge(SeckillConstants.STREAM_ORDERS, SeckillConstants.STREAM_GROUP, record.getId());
-                    // 处理成功，清除该消息的重试计数
-                    pendingRetryCount.remove(record.getId().getValue());
-                } catch (Exception e) {
-                    log.error("处理订单异常", e);
-                    // 单条坏消息连续失败：超过上限移入死信队列并确认，避免无限重试阻塞整个消费流水线
-                    if (record != null && moveToDlq(record)) {
-                        continue;
-                    }
-                    // 等待 1 秒后重试，避免在 Redis Stream 不存在（NOGROUP）时疯狂刷日志
-                    try {
-                        Thread.sleep(1000);
-                    } catch (InterruptedException ex) {
-                        Thread.currentThread().interrupt();
-                        return;
-                    }
-                }
-            }
-        }
-
-        /**
-         * 累计消息失败次数，超过上限后移入死信队列并确认原消息
-         *
-         * @return true-已移入死信队列；false-未达上限或移入失败，需继续重试
-         */
-        private boolean moveToDlq(MapRecord<String, Object, Object> record) {
-            String recordId = record.getId().getValue();
-            int count = pendingRetryCount.merge(recordId, 1, Integer::sum);
-            if (count < MAX_PENDING_RETRY) {
-                return false;
-            }
+        private void safeDrainPendingOnStartup() {
             try {
-                // 1.坏消息写入死信队列落盘
-                stringRedisTemplate.opsForStream().add(SeckillConstants.STREAM_ORDERS_DLQ, record.getValue());
-                // 2.确认原消息，避免再次进入 pending
-                stringRedisTemplate.opsForStream().acknowledge(SeckillConstants.STREAM_ORDERS, SeckillConstants.STREAM_GROUP, record.getId());
-                log.error("订单消息处理失败 {} 次，已移入死信队列 {}: id={}", count, SeckillConstants.STREAM_ORDERS_DLQ, recordId);
-                return true;
-            } catch (Exception ex) {
-                log.error("订单消息移入死信队列失败，稍后重试: id={}", recordId, ex);
-                return false;
+                drainPendingBatch(MAX_PENDING_PER_ROUND);
+            } catch (Exception e) {
+                if (isNoGroupException(e)) {
+                    log.warn("启动恢复 pending 时检测到组缺失，尝试建组: {}", e.getMessage());
+                    ensureStreamGroup();
+                } else {
+                    log.warn("启动恢复 pending 异常，将在主循环继续重试: {}", e.getMessage());
+                }
+                sleepQuietly(500L);
             }
         }
     }
 
-    private void createVoucherOrder(VoucherOrder voucherOrder) {
+    /**
+     * 有上限地处理 pending 队列（供启动恢复、正常循环及单测调用）。
+     * 每批最多读取 {@code maxCount} 条，最多连续执行 {@link #MAX_PENDING_BATCHES_PER_DRAIN} 批；
+     * 若本批存在仍保留在 pending 的消息（如短暂 DB 故障），立即结束本轮避免原地自旋。
+     *
+     * @return 本轮确认或转入死信的已收敛消息数
+     */
+    int drainPendingBatch(int maxCount) {
+        int handled = 0;
+        int batches = 0;
+        while (!Thread.currentThread().isInterrupted() && batches < MAX_PENDING_BATCHES_PER_DRAIN) {
+            batches++;
+            List<MapRecord<String, Object, Object>> list = stringRedisTemplate.opsForStream().read(
+                    Consumer.from(SeckillConstants.STREAM_GROUP, SeckillConstants.STREAM_CONSUMER),
+                    StreamReadOptions.empty().count(maxCount),
+                    StreamOffset.create(SeckillConstants.STREAM_ORDERS, ReadOffset.from("0"))
+            );
+            if (list == null || list.isEmpty()) {
+                break;
+            }
+            boolean allResolved = true;
+            for (MapRecord<String, Object, Object> record : list) {
+                if (handleRecord(record, true)) {
+                    handled++;
+                } else {
+                    allResolved = false;
+                }
+            }
+            if (!allResolved || list.size() < maxCount) {
+                break;
+            }
+        }
+        return handled;
+    }
+
+    /**
+     * 拉取并处理一批新消息（阻塞最多 2 秒），供主循环与单元测试调用。
+     *
+     * @return 本批已收敛（ACK 或进死信）的消息数
+     */
+    int pollNewBatch() {
+        List<MapRecord<String, Object, Object>> list = stringRedisTemplate.opsForStream().read(
+                Consumer.from(SeckillConstants.STREAM_GROUP, SeckillConstants.STREAM_CONSUMER),
+                StreamReadOptions.empty().count(10).block(Duration.ofSeconds(2)),
+                StreamOffset.create(SeckillConstants.STREAM_ORDERS, ReadOffset.lastConsumed())
+        );
+        if (list == null || list.isEmpty()) {
+            return 0;
+        }
+        int handled = 0;
+        for (MapRecord<String, Object, Object> record : list) {
+            if (handleRecord(record, false)) {
+                handled++;
+            }
+        }
+        return handled;
+    }
+
+    /**
+     * 处理单条 Stream 消息：区分坏消息、幂等重投、同用户不同订单冲突、库存不足、瞬态依赖故障与永久失败。
+     *
+     * @return true 表示消息已收敛（已 XACK 或已原子转入 DLQ）；false 表示保留在 pending 等待退避重投
+     */
+    boolean handleRecord(MapRecord<String, Object, Object> record, boolean fromPending) {
+        String recordId = record.getId().getValue();
+        Map<Object, Object> value = record.getValue();
+        VoucherOrder voucherOrder = parseOrderRecord(value);
+        if (voucherOrder == null) {
+            log.error("订单消息载荷非法，立即转入死信队列: id={}, payload={}", recordId, value);
+            return moveToDlq(record, null, SeckillConstants.DLQ_CATEGORY_MALFORMED, "订单消息字段缺失或格式非法");
+        }
+        try {
+            OrderConsumeOutcome outcome = createVoucherOrder(voucherOrder);
+            switch (outcome) {
+                case CREATED -> {
+                    ackRecord(record);
+                    pendingRetryCount.remove(recordId);
+                    return true;
+                }
+                case ALREADY_EXISTS_SAME_ORDER -> {
+                    log.info("订单已落库（幂等确认）: orderId={}, messageId={}, fromPending={}",
+                            voucherOrder.getId(), recordId, fromPending);
+                    ackRecord(record);
+                    pendingRetryCount.remove(recordId);
+                    return true;
+                }
+                case CONFLICT_DUPLICATE_USER_VOUCHER -> {
+                    // 不同订单 ID 命中同一用户+券唯一约束：不冒充已成功，记录冲突并原子转入 DLQ 以便核对
+                    log.error("订单冲突（同用户同券存在不同订单）: orderId={}, userId={}, voucherId={}, messageId={}",
+                            voucherOrder.getId(), voucherOrder.getUserId(), voucherOrder.getVoucherId(), recordId);
+                    return moveToDlq(record, voucherOrder, SeckillConstants.DLQ_CATEGORY_CONFLICT,
+                            "同一用户和优惠券已存在其他订单，禁止冒充成功");
+                }
+                case DB_STOCK_EXHAUSTED -> {
+                    log.error("数据库库存不足（与 Redis 预扣存在偏差）: orderId={}, voucherId={}, messageId={}",
+                            voucherOrder.getId(), voucherOrder.getVoucherId(), recordId);
+                    return moveToDlq(record, voucherOrder, SeckillConstants.DLQ_CATEGORY_STOCK_EXHAUSTED,
+                            "数据库库存不足，需人工核对预留");
+                }
+            }
+            return false;
+        } catch (Exception e) {
+            if (isNoGroupException(e)) {
+                throw e;
+            }
+            if (isTransientException(e)) {
+                // 短暂依赖故障（DB 不可用、连接超时、锁竞争）保留 pending，不计入永久坏消息
+                log.warn("订单处理遇到可恢复依赖故障，保留 pending 等待重试: orderId={}, messageId={}, err={}",
+                        voucherOrder.getId(), recordId, e.getMessage());
+                return false;
+            }
+            int count = pendingRetryCount.merge(recordId, 1, Integer::sum);
+            log.error("订单处理发生非瞬态异常（第 {}/{} 次）: orderId={}, messageId={}",
+                    count, MAX_PENDING_RETRY, voucherOrder.getId(), recordId, e);
+            if (count >= MAX_PENDING_RETRY) {
+                return moveToDlq(record, voucherOrder, SeckillConstants.DLQ_CATEGORY_PERMANENT,
+                        "连续非瞬态失败 " + count + " 次: " + safeMessage(e));
+            }
+            return false;
+        }
+    }
+
+    private void ackRecord(MapRecord<String, Object, Object> record) {
+        stringRedisTemplate.opsForStream().acknowledge(
+                SeckillConstants.STREAM_ORDERS,
+                SeckillConstants.STREAM_GROUP,
+                record.getId());
+    }
+
+    /**
+     * 原子转移死信并确认原消息（同一 Lua 脚本内校验、去重写入 DLQ 并 XACK，防止写 DLQ 后 ACK 失败产生重复死信）
+     */
+    boolean moveToDlq(MapRecord<String, Object, Object> record, VoucherOrder order, String category, String reason) {
+        String recordId = record.getId().getValue();
+        String orderId = order != null && order.getId() != null ? String.valueOf(order.getId()) : "";
+        String userId = order != null && order.getUserId() != null ? String.valueOf(order.getUserId()) : "";
+        String voucherId = order != null && order.getVoucherId() != null ? String.valueOf(order.getVoucherId()) : "";
+        String payload = String.valueOf(record.getValue());
+        if (payload.length() > 512) {
+            payload = payload.substring(0, 512);
+        }
+        String safeReason = reason == null ? "" : (reason.length() > 256 ? reason.substring(0, 256) : reason);
+        try {
+            Long res = stringRedisTemplate.execute(
+                    DLQ_TRANSFER_SCRIPT,
+                    List.of(SeckillConstants.STREAM_ORDERS,
+                            SeckillConstants.STREAM_ORDERS_DLQ,
+                            SeckillConstants.STREAM_ORDERS_DLQ_SEEN),
+                    SeckillConstants.STREAM_GROUP,
+                    recordId,
+                    orderId,
+                    userId,
+                    voucherId,
+                    category,
+                    safeReason,
+                    String.valueOf(System.currentTimeMillis()),
+                    payload
+            );
+            if (res != null && res > 0) {
+                pendingRetryCount.remove(recordId);
+                log.error("订单消息已原子转入死信队列 {}: id={}, orderId={}, category={}, dedupStatus={}",
+                        SeckillConstants.STREAM_ORDERS_DLQ, recordId, orderId, category, res);
+                return true;
+            }
+            log.error("死信转移脚本返回异常结果，保留原消息待重试: id={}, res={}", recordId, res);
+            return false;
+        } catch (Exception ex) {
+            log.error("订单消息原子转入死信队列失败，保留原消息不 ACK: id={}, orderId={}", recordId, orderId, ex);
+            return false;
+        }
+    }
+
+    VoucherOrder parseOrderRecord(Map<Object, Object> value) {
+        if (value == null || value.isEmpty()) {
+            return null;
+        }
+        Long orderId = parsePositiveLong(value.get("id"));
+        Long userId = parsePositiveLong(value.get("userId"));
+        Long voucherId = parsePositiveLong(value.get("voucherId"));
+        if (orderId == null || userId == null || voucherId == null) {
+            return null;
+        }
+        VoucherOrder order = new VoucherOrder();
+        order.setId(orderId);
+        order.setUserId(userId);
+        order.setVoucherId(voucherId);
+        return order;
+    }
+
+    private Long parsePositiveLong(Object raw) {
+        if (raw == null) {
+            return null;
+        }
+        try {
+            long val = Long.parseLong(String.valueOf(raw).trim());
+            return val > 0 ? val : null;
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    OrderConsumeOutcome createVoucherOrder(VoucherOrder voucherOrder) {
+        Long orderId = voucherOrder.getId();
         Long userId = voucherOrder.getUserId();
         Long voucherId = voucherOrder.getVoucherId();
-        // 创建锁对象
         RLock redisLock = redissonClient.getLock(RedisConstants.LOCK_ORDER_KEY + userId);
-        // 尝试获取锁（显式等待超时，避免单条消息无限阻塞消费流水线）
         boolean isLock;
         try {
             isLock = redisLock.tryLock(1, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            log.error("获取分布式锁被中断, userId={}, voucherId={}", userId, voucherId, e);
-            // 中断（应用关闭）时抛异常：消息不 ACK 留在 pending，重启后重新投递，保证不丢单
-            throw new IllegalStateException("获取分布式锁被中断，消息等待重新投递", e);
+            log.error("获取分布式锁被中断, orderId={}, userId={}, voucherId={}", orderId, userId, voucherId, e);
+            throw new OrderLockAcquireException("获取分布式锁被中断，消息等待重新投递");
         }
-        // 判断
         if (!isLock) {
-            // 获取锁失败（锁被其他请求短暂持有）：抛异常使消息进入 pending 重试，
-            // 超过上限移入死信队列告警，而不是静默 ACK 丢弃导致订单丢失
-            log.error("获取分布式锁失败，消息进入重试: userId={}, voucherId={}", userId, voucherId);
-            throw new IllegalStateException("获取分布式锁失败，等待重试: userId=" + userId + ", voucherId=" + voucherId);
+            log.warn("获取分布式锁失败，消息保留 pending 等待重试: orderId={}, userId={}, voucherId={}",
+                    orderId, userId, voucherId);
+            throw new OrderLockAcquireException("获取分布式锁失败，等待重试: orderId=" + orderId);
         }
 
         try {
-            // 扣库存 + 建订单放入同一事务：任一失败整体回滚，避免“库存已扣、订单未建”
-            Boolean processed = transactionTemplate.execute(status -> {
-                // 5.1.查询订单
-                Long count = lambdaQuery().eq(VoucherOrder::getUserId, userId).eq(VoucherOrder::getVoucherId, voucherId).count();
-                // 5.2.判断是否存在
-                if (count > 0) {
-                    // 用户已经购买过了（业务失败不抛异常，消息仍被确认丢弃）
-                    log.error("不允许重复下单！userId={}, voucherId={}", userId, voucherId);
-                    return false;
+            try {
+                OrderConsumeOutcome outcome = transactionTemplate.execute(status -> {
+                    // 1.优先按同订单 ID 幂等检查（如 DB 提交成功但 XACK 失败或重启重投）
+                    if (orderId != null && getById(orderId) != null) {
+                        return OrderConsumeOutcome.ALREADY_EXISTS_SAME_ORDER;
+                    }
+                    // 2.校验同用户+同券是否已有其他订单（禁止不同订单 ID 冒充原订单成功）
+                    VoucherOrder existing = lambdaQuery()
+                            .eq(VoucherOrder::getUserId, userId)
+                            .eq(VoucherOrder::getVoucherId, voucherId)
+                            .one();
+                    if (existing != null) {
+                        return Objects.equals(existing.getId(), orderId)
+                                ? OrderConsumeOutcome.ALREADY_EXISTS_SAME_ORDER
+                                : OrderConsumeOutcome.CONFLICT_DUPLICATE_USER_VOUCHER;
+                    }
+                    // 3.乐观锁扣减数据库库存
+                    boolean stockUpdated = seckillVoucherService.lambdaUpdate()
+                            .setSql("stock = stock - 1")
+                            .eq(SeckillVoucher::getVoucherId, voucherId)
+                            .gt(SeckillVoucher::getStock, 0)
+                            .update();
+                    if (!stockUpdated) {
+                        return OrderConsumeOutcome.DB_STOCK_EXHAUSTED;
+                    }
+                    // 4.落库订单并严格校验返回值（save 返回 false 时必须抛异常触发事务回滚）
+                    boolean saved = save(voucherOrder);
+                    if (!saved) {
+                        throw new IllegalStateException("保存秒杀订单返回 false，触发事务回滚: orderId=" + orderId);
+                    }
+                    return OrderConsumeOutcome.CREATED;
+                });
+                if (outcome == null) {
+                    throw new IllegalStateException("订单事务返回空结果: orderId=" + orderId);
                 }
-
-                // 6.扣减库存
-                boolean success = seckillVoucherService.lambdaUpdate()
-                        .setSql("stock = stock - 1") // set stock = stock - 1
-                        .eq(SeckillVoucher::getVoucherId, voucherId).gt(SeckillVoucher::getStock, 0) // where id = ? and stock > 0
-                        .update();
-                if (!success) {
-                    // 扣减失败（库存不足，业务失败不抛异常，消息确认丢弃）
-                    log.error("库存不足！voucherId={}", voucherId);
-                    return false;
+                return outcome;
+            } catch (DuplicateKeyException dupEx) {
+                // 并发下撞唯一键：事务已回滚，在独立读中区分“同订单重投”与“不同订单冲突”
+                if (orderId != null && getById(orderId) != null) {
+                    return OrderConsumeOutcome.ALREADY_EXISTS_SAME_ORDER;
                 }
-
-                // 7.创建订单
-                save(voucherOrder);
-                return true;
-            });
-            if (Boolean.FALSE.equals(processed)) {
-                log.warn("订单业务校验未通过，消息确认丢弃: voucherId={}, userId={}", voucherId, userId);
+                return OrderConsumeOutcome.CONFLICT_DUPLICATE_USER_VOUCHER;
             }
         } finally {
-            // 释放锁（仅当前线程持有才释放，防止释放他人锁）
             if (redisLock.isHeldByCurrentThread()) {
                 redisLock.unlock();
             }
         }
+    }
+
+    static boolean isNoGroupException(Throwable throwable) {
+        Throwable cur = throwable;
+        for (int i = 0; i < 10 && cur != null; i++, cur = cur.getCause()) {
+            String msg = cur.getMessage();
+            if (msg != null && msg.toUpperCase().contains("NOGROUP")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isBusyGroupException(Throwable throwable) {
+        Throwable cur = throwable;
+        for (int i = 0; i < 10 && cur != null; i++, cur = cur.getCause()) {
+            String msg = cur.getMessage();
+            if (msg != null && msg.toUpperCase().contains("BUSYGROUP")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static boolean isTransientException(Throwable throwable) {
+        Throwable cur = throwable;
+        for (int i = 0; i < 10 && cur != null; i++, cur = cur.getCause()) {
+            if (cur instanceof OrderLockAcquireException
+                    || cur instanceof TransientDataAccessException
+                    || cur instanceof DataAccessResourceFailureException
+                    || cur instanceof QueryTimeoutException
+                    || cur instanceof RedisConnectionFailureException
+                    || cur instanceof SQLTransientException
+                    || cur instanceof SQLRecoverableException
+                    || cur instanceof SQLNonTransientConnectionException
+                    || cur instanceof SocketTimeoutException
+                    || cur instanceof ConnectException) {
+                return true;
+            }
+            if (cur instanceof RedisSystemException) {
+                String msg = cur.getMessage();
+                if (msg != null && !msg.toUpperCase().contains("NOGROUP")) {
+                    String lower = msg.toLowerCase();
+                    if (lower.contains("timeout") || lower.contains("connection") || lower.contains("closed")) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private static String safeMessage(Throwable throwable) {
+        String msg = throwable.getMessage();
+        return msg != null && !msg.isBlank() ? msg : throwable.getClass().getSimpleName();
+    }
+
+    private static void sleepQuietly(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    int getPendingRetryCount(String messageId) {
+        return pendingRetryCount.getOrDefault(messageId, 0);
     }
 
     @Override

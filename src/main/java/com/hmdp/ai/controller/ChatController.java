@@ -22,11 +22,10 @@ import org.springframework.validation.annotation.Validated;
  * 智能问答接口
  *
  * <pre>
- *  GET  /api/ai/chat/stream     流式问答（text/html 纯文本流，前端 fetch + ReadableStream 逐字渲染）
- *  GET  /api/ai/health          健康检查
+ *  GET  /api/ai/chat/stream     流式问答（需登录；text/html 纯文本流，前端 fetch + ReadableStream 逐字渲染）
+ *  GET  /api/ai/health          健康检查（匿名放行）
  * </pre>
  */
-@Anonymous
 @Validated
 @RestController
 @RequestMapping("/api/ai")

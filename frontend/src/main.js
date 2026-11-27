@@ -31,7 +31,8 @@ import {
 import App from './App.vue'
 import router from './router'
 import FootBar from '@/components/layout/FootBar.vue'
-import { setRouter } from './api/http'
+import { setRouter, setAuthClearHandler } from './api/http'
+import { useUserStore } from './stores/user'
 import { imgFade } from './utils/img-fade'
 
 // 全局样式：SPA 自有样式体系（旧 MPA 的 html/hmdp/css 已全部退役）
@@ -54,7 +55,8 @@ import './styles/ai-assistant-spa.css' // AI 探店助手（.ai-page-root）
 
 const app = createApp(App)
 
-app.use(createPinia())
+const pinia = createPinia()
+app.use(pinia)
 app.use(router)
 
 // 仅注册模板中实际使用的图标（静态白名单，与全量注册语义一致：模板内 <IconName /> 可直接使用）
@@ -95,7 +97,10 @@ app.component('FootBar', FootBar)
 // 图片渐显指令：列表图片加载完成后淡入，减少滚动时的突兀感
 app.directive('img-fade', imgFade)
 
-// 注入 router 供 http 层 401 时跳转登录（避免循环依赖）
+// 注入 router 与登录态清理回调供 http 层 401 时同步 Pinia 并跳转登录（避免循环依赖）
 setRouter(router)
+setAuthClearHandler(() => {
+  useUserStore(pinia).logout()
+})
 
 app.mount('#app')

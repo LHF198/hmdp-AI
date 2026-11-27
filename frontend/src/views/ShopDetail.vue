@@ -12,8 +12,13 @@
       <div class="header-share" title="复制店铺链接分享" @click="share">...</div>
     </div>
 
+    <!-- 首屏加载骨架屏 -->
+    <div class="shop-info-box" v-if="loading">
+      <el-skeleton animated :rows="5" />
+    </div>
+
     <!-- 店铺不存在/加载失败时的错误空态（避免渲染“暂无店名 + 0 分”的残缺假页面） -->
-    <div class="detail-body" v-if="loadError">
+    <div class="detail-body" v-else-if="loadError">
       <EmptyState size="roomy">
         <div class="shop-missing">
           <div class="shop-missing-text">店铺不存在或已删除</div>
@@ -34,11 +39,19 @@
 
       <div class="shop-rate-info" v-if="shop.score">口味:{{ (shop.score / 10).toFixed(1) }} 环境:{{ (shop.score / 10).toFixed(1) }} 服务:{{ (shop.score / 10).toFixed(1) }}</div>
 
-      <!-- 商店图片横向滚动 -->
+      <!-- 商店图片横向滚动（点击支持全屏缩放预览） -->
       <div class="shop-images" v-if="shop.images && shop.images.length > 0">
-        <div v-for="(s, i) in shop.images" :key="i">
-          <img :src="s" alt="" />
-        </div>
+        <el-image
+          v-for="(s, i) in shop.images"
+          :key="i"
+          class="shop-thumb-img"
+          :src="s"
+          :preview-src-list="shop.images"
+          :initial-index="i"
+          fit="cover"
+          preview-teleported
+          lazy
+        />
       </div>
 
       <div class="shop-address" v-if="shop.address">
@@ -46,21 +59,11 @@
         <span>{{ shop.address }}</span>
       </div>
 
-      <!-- 商店服务标签（静态演示图标） -->
+      <!-- 商店服务标签 -->
       <div class="shop-service">
-        <div class="shop-service-sep">|</div>
-        <div class="shop-service-icon">
-          <img
-            src="https://p0.meituan.net/travelcube/bf684aa196c870810655e45b1e52ce843484.png@24w_16h_40q"
-            alt=""
-          />
-        </div>
-        <div>
-          <img
-            src="https://p0.meituan.net/travelcube/9277ace32123e0c9f59dedf4407892221566.png@24w_24h_40q"
-            alt=""
-          />
-        </div>
+        <span class="shop-service-badge">到店核销</span>
+        <span class="shop-service-badge">支持探店笔记</span>
+        <span class="shop-service-badge">限时优惠</span>
       </div>
 
       <!-- 营业时间 -->
@@ -80,6 +83,7 @@
       :seckilling="seckilling"
       :now-ts="nowTs"
       @seckill="seckill"
+      @normal-voucher="onNormalVoucher"
     />
 
     <!-- 评论卡片：店铺评价功能尚未开放，聚合展示大家的探店笔记作为真实评价内容 -->
@@ -103,7 +107,14 @@
     </el-dialog>
 
     <!-- 我的秒杀订单弹窗 -->
-    <SeckillOrdersDialog v-model="ordersVisible" :orders="orders" @pay="payOrder" />
+    <SeckillOrdersDialog
+      v-model="ordersVisible"
+      :orders="orders"
+      :loading="ordersLoading"
+      :pending-order-id="pendingOrderId"
+      @pay="payOrder"
+      @refresh="refreshOrders"
+    />
 
     <AiLauncher />
   </div>
@@ -112,7 +123,7 @@
 <script setup>
 // 店铺详情页：展示店铺信息、代金券与秒杀倒计时，支持限时抢购、查看我的秒杀订单；
 // 路由参数 id 驱动数据加载（旧 MPA 页面 shop-detail.html 的 SPA 迁移版）
-import { ref, onMounted, onBeforeUnmount } from 'vue'
+import { ref, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { shopApi } from '@/api/shop'
@@ -132,21 +143,41 @@ const userStore = useUserStore()
 const year = new Date().getFullYear() // 页脚版权年份动态生成
 const shop = ref({ name: '', score: 0, comments: 0, images: [], address: '', openHours: '' })
 const shopBlogs = ref([]) // 该店铺的探店笔记（评论区聚合展示）
+const loading = ref(true) // 首屏加载状态
 const loadError = ref(false) // 店铺加载失败（不存在/已删除）时切换到错误空态
 const vouchers = ref([])
 const orders = ref([])
 const ordersVisible = ref(false)
+const ordersLoading = ref(false)
+const pendingOrderId = ref('') // 刚受理的秒杀订单号，用于自动短轮询与高亮
 const shopDetailVisible = ref(false) // 店铺详情弹窗开关
 const nowTs = ref(Date.now()) // 当前时间戳，每秒刷新，驱动秒杀倒计时
 const seckilling = ref(false) // 秒杀请求在途标记：防快速连点重复下单
 
 let timer = null
+let orderPollTimer = null
 
-onMounted(() => {
-  const shopId = route.params.id
+function stopOrderPolling() {
+  if (orderPollTimer) {
+    clearTimeout(orderPollTimer)
+    orderPollTimer = null
+  }
+}
+
+function loadShopPage(shopId) {
+  if (!shopId) return
+  loading.value = true
+  loadError.value = false
+  shop.value = { name: '', score: 0, comments: 0, images: [], address: '', openHours: '' }
+  vouchers.value = []
+  shopBlogs.value = []
   queryShopById(shopId)
   queryVoucher(shopId)
   queryShopBlogs(shopId)
+}
+
+onMounted(() => {
+  loadShopPage(route.params.id)
   // 每秒刷新当前时间，驱动倒计时重渲染
   timer = setInterval(() => {
     nowTs.value = Date.now()
@@ -155,6 +186,27 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   clearInterval(timer)
+  stopOrderPolling()
+})
+
+watch(ordersVisible, (open) => {
+  if (!open) {
+    stopOrderPolling()
+  }
+})
+
+watch(
+  () => route.params.id,
+  (newId, oldId) => {
+    if (newId && newId !== oldId) {
+      loadShopPage(newId)
+    }
+  }
+)
+
+onBeforeUnmount(() => {
+  clearInterval(timer)
+  stopOrderPolling()
 })
 
 function goBack() {
@@ -222,6 +274,9 @@ function queryShopById(shopId) {
       loadError.value = true
       ElMessage.error(err || '加载店铺信息失败，请稍后重试')
     })
+    .finally(() => {
+      loading.value = false
+    })
 }
 
 function queryVoucher(shopId) {
@@ -258,7 +313,7 @@ function toBlogDetail(b) {
 }
 
 function showOrders() {
-  if (!userStore.isLoggedIn) {
+  if (!userStore.isLoggedIn && !sessionStorage.getItem('token')) {
     ElMessage.error('请先登录')
     setTimeout(() => {
       sessionStorage.setItem('login_from', location.pathname + location.search)
@@ -266,13 +321,22 @@ function showOrders() {
     }, 200)
     return
   }
+  ordersVisible.value = true
+  refreshOrders()
+}
+
+function refreshOrders() {
+  if (ordersLoading.value) return
+  ordersLoading.value = true
   voucherApi
     .orders()
     .then(({ data }) => {
       orders.value = data || []
-      ordersVisible.value = true
     })
     .catch((err) => ElMessage.error(err))
+    .finally(() => {
+      ordersLoading.value = false
+    })
 }
 
 function payOrder(o) {
@@ -286,11 +350,50 @@ function payOrder(o) {
     .catch((err) => ElMessage.error(err))
 }
 
+function onNormalVoucher(v) {
+  ElMessage.info(`${v.title || '普通代金券'} 支持到店直接核销使用；线上抢购当前仅限限时秒杀券`)
+}
+
+function startOrderPolling(orderId) {
+  stopOrderPolling()
+  let attempts = 0
+  const maxAttempts = 5
+  const tick = () => {
+    if (!ordersVisible.value || attempts >= maxAttempts) {
+      stopOrderPolling()
+      return
+    }
+    if (orders.value.some((o) => String(o.id) === String(orderId))) {
+      stopOrderPolling()
+      return
+    }
+    attempts++
+    voucherApi
+      .orders()
+      .then(({ data }) => {
+        orders.value = data || []
+        if (orders.value.some((o) => String(o.id) === String(orderId))) {
+          stopOrderPolling()
+          return
+        }
+        if (ordersVisible.value && attempts < maxAttempts) {
+          orderPollTimer = setTimeout(tick, 1000)
+        }
+      })
+      .catch(() => {
+        if (ordersVisible.value && attempts < maxAttempts) {
+          orderPollTimer = setTimeout(tick, 1000)
+        }
+      })
+  }
+  orderPollTimer = setTimeout(tick, 900)
+}
+
 function seckill(v) {
   // 请求在途时忽略重复点击（防并发重复下单）
   if (seckilling.value) return
 
-  if (!userStore.isLoggedIn) {
+  if (!userStore.isLoggedIn && !sessionStorage.getItem('token')) {
     ElMessage.error('请先登录')
     setTimeout(() => {
       sessionStorage.setItem('login_from', location.pathname + location.search)
@@ -318,9 +421,11 @@ function seckill(v) {
   voucherApi
     .seckill(v.id)
     .then(({ data }) => {
-      ElMessage.success('抢购成功，订单id：' + data)
-      // 抢购成功后自动打开订单列表，方便用户查看订单
+      pendingOrderId.value = String(data)
+      ElMessage.success('抢购请求已受理（订单号：' + data + '），正在异步创建订单')
+      // 抢购受理后打开订单列表，并自动短轮询等待异步落单可见
       showOrders()
+      startOrderPolling(String(data))
     })
     .catch((err) => ElMessage.error(err))
     .finally(() => {
@@ -358,7 +463,7 @@ function isEnd(v) {
 }
 /* 店铺服务标签分隔符/图标 */
 .shop-detail-page .shop-service-sep {
-  color: #5a5b5b;
+  color: var(--text-weak);
 }
 .shop-detail-page .shop-service-icon {
   margin: 0 5px;
@@ -481,37 +586,6 @@ function isEnd(v) {
 .shop-detail-page .dialog-detail {
   font-size: 14px;
   line-height: 2;
-  color: #333;
-}
-/* 秒杀订单弹窗 */
-.shop-detail-page .orders-empty {
-  text-align: center;
-  color: var(--text-muted);
-  padding: 10px 0;
-}
-.shop-detail-page .order-item {
-  border-bottom: 1px solid #eee;
-  padding: 10px 0;
-}
-.shop-detail-page .order-title {
-  font-size: 14px;
-  color: #222;
-}
-.shop-detail-page .order-meta {
-  font-size: 12px;
-  color: var(--text-muted);
-  margin-top: 4px;
-}
-.shop-detail-page .order-time {
-  font-size: 12px;
-  color: var(--text-muted);
-  margin-top: 2px;
-}
-.shop-detail-page .order-actions {
-  margin-top: 6px;
-}
-.shop-detail-page .order-code {
-  font-size: 12px;
-  color: var(--brand);
+  color: var(--text-strong);
 }
 </style>

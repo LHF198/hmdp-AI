@@ -2,7 +2,7 @@
   <div>
     <div class="search-bar">
       <div class="city-btn">
-        <el-popover placement="bottom-start" width="320" trigger="click" v-model="cityPopVisible">
+        <el-popover placement="bottom-start" width="320" trigger="click" v-model:visible="cityPopVisible">
           <div class="city-picker">
             <div class="city-picker-head">
               <span class="city-picker-title">选择地区</span>
@@ -51,6 +51,7 @@
       <div class="search-input">
         <el-input
           size="small"
+          clearable
           placeholder="请输入商户名、地点"
           v-model="searchKey"
           @keyup.enter="doSearch"
@@ -70,7 +71,7 @@
         <div class="type-text">{{ t.name }}</div>
       </div>
     </div>
-    <div class="blog-list" @scroll="onScroll">
+    <div class="blog-list">
       <!-- 首次加载骨架屏：避免白屏闪烁 -->
       <template v-if="loading">
         <div class="blog-skeleton" v-for="i in 4" :key="'sk' + i">
@@ -84,7 +85,7 @@
           <div class="blog-img" :ref="(el) => registerImgBox(b, el)" @click="toBlogDetail(b)">
             <img v-img-fade :src="b.img" alt="" loading="lazy" @load="onCardImgLoad(b, $event)" />
           </div>
-          <div class="blog-title">{{ b.title }}</div>
+          <div class="blog-title" @click="toBlogDetail(b)">{{ b.title }}</div>
           <div class="blog-foot">
             <div class="blog-user-icon">
               <img :src="b.icon || '/imgs/icons/default-icon.png'" alt="" />
@@ -96,6 +97,8 @@
             </div>
           </div>
         </div>
+        <!-- 触底哨兵：基于 IntersectionObserver 驱动整页滚动加载 -->
+        <div ref="loadMoreSentinel" class="blog-scroll-sentinel" aria-hidden="true"></div>
         <!-- 加载尾巴：触底加载中 / 到底提示 -->
         <div class="blog-list-tail" v-if="blogs.length > 0">
           <span v-if="loadingMore" class="tail-loading">正在加载...</span>
@@ -104,13 +107,14 @@
       </template>
     </div>
     <FootBar :active-btn="1" />
+    <AiLauncher />
   </div>
 </template>
 
 <script setup>
 // 首页：店铺分类横滑、热门笔记流（触底分页加载）、关键词搜索与城市选择
 // （省→市数据复用旧 MPA 的 cities.js，选择结果存 localStorage 供全站使用）
-import { ref, computed, onMounted, nextTick } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { shopApi } from '@/api/shop'
@@ -119,6 +123,7 @@ import { useCityStore } from '@/stores/city'
 // 副作用导入：cities.js 以 ES 模块形式导出全国省→市数据
 import { CITY_DATA } from '@/utils/cities'
 import LikeIcon from '@/components/LikeIcon.vue'
+import AiLauncher from '@/components/AiLauncher.vue'
 
 const router = useRouter()
 
@@ -130,7 +135,6 @@ function typeIcon(icon) {
 const types = ref([]) // 类型列表
 const blogs = ref([]) // 笔记列表
 const current = ref(1) // blog 页码
-const isReachBottom = ref(false)
 const loading = ref(true) // 首次加载：展示骨架屏
 const loadingMore = ref(false) // 触底加载下一页：尾巴展示“正在加载”
 const hasMore = ref(true) // 是否还有下一页（后端返回空页即到底）
@@ -142,6 +146,8 @@ const cityPopVisible = ref(false)
 const provinces = ref([])
 const curProvince = ref('')
 const imgRatios = ref({}) // 每张卡片首图的自然宽高比（width / height），驱动卡片高度自适应
+const loadMoreSentinel = ref(null)
+let sentinelObserver = null
 
 const curCities = computed(() => {
   const p = provinces.value.find((x) => x.name === curProvince.value)
@@ -155,6 +161,28 @@ onMounted(() => {
   queryTypes()
   queryHotBlogsScroll()
 })
+
+onBeforeUnmount(() => {
+  if (sentinelObserver) {
+    sentinelObserver.disconnect()
+    sentinelObserver = null
+  }
+})
+
+function setupScrollObserver() {
+  if (sentinelObserver || typeof IntersectionObserver === 'undefined' || !loadMoreSentinel.value) {
+    return
+  }
+  sentinelObserver = new IntersectionObserver(
+    (entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) {
+        loadNextPage()
+      }
+    },
+    { rootMargin: '140px' }
+  )
+  sentinelObserver.observe(loadMoreSentinel.value)
+}
 
 function queryTypes() {
   shopApi
@@ -210,10 +238,17 @@ function queryHotBlogsScroll() {
     .finally(() => {
       loading.value = false
       loadingMore.value = false
+      nextTick(setupScrollObserver)
     })
 }
 
 function addLike(b) {
+  if (!sessionStorage.getItem('token')) {
+    ElMessage.warning('请先登录后点赞')
+    sessionStorage.setItem('login_from', location.pathname + location.search)
+    router.push('/login')
+    return
+  }
   // 乐观更新：立即翻转状态，失败时回退
   b.isLike = !b.isLike
   b.liked += b.isLike ? 1 : -1
@@ -241,23 +276,13 @@ function queryBlogById(b) {
     .catch(() => {})
 }
 
-function onScroll(e) {
-  const scrollTop = e.target.scrollTop
-  const offsetHeight = e.target.offsetHeight
-  const scrollHeight = e.target.scrollHeight
-  if (scrollTop + offsetHeight >= scrollHeight - 1 && !isReachBottom.value) {
-    isReachBottom.value = true
-    // 已到底或首次加载未完成时不再请求下一页
-    if (!hasMore.value || loading.value) {
-      return
-    }
-    // 再次查询下一页数据
-    loadingMore.value = true
-    current.value++
-    queryHotBlogsScroll()
-  } else {
-    isReachBottom.value = false
+function loadNextPage() {
+  if (loading.value || loadingMore.value || !hasMore.value) {
+    return
   }
+  loadingMore.value = true
+  current.value++
+  queryHotBlogsScroll()
 }
 
 function toShopList(id, name) {

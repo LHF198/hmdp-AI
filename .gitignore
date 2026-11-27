@@ -32,7 +32,10 @@ data/ai-vector-store.json
 .DS_Store
 
 # ==================== IDE ====================
-.vscode/
+.vscode/*
+!.vscode/settings.json
+!.vscode/launch.json
+!.vscode/extensions.json
 .idea/
 *.iws
 *.iml
@@ -62,3 +65,6 @@ output/playwright/
 
 # 本地共存配置（macOS 与苍穹外卖 nginx 并存时使用，不提交）
 frontend/conf/nginx.local.conf
+
+# Local environment secrets (use .env.example as template)
+.env

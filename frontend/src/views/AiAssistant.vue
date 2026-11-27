@@ -33,7 +33,15 @@
           </div>
         </header>
 
-        <main class="ai-chat-body" ref="chatContainer">
+        <main class="ai-chat-body" ref="chatContainer" @scroll="handleChatScroll">
+          <div v-if="!isLoggedIn" class="ai-auth-banner">
+            <div class="ai-auth-banner-text">
+              <strong>登录后使用 AI 探店助手</strong>
+              <span>对话记录将按您的账号隔离保存，支持多轮探店推荐与实时查券</span>
+            </div>
+            <el-button type="primary" size="small" round @click="goToLogin">去登录</el-button>
+          </div>
+
           <div
             v-for="(message, index) in messages"
             :key="index"
@@ -49,9 +57,39 @@
               <div v-if="message.role === 'assistant' && message.isLoading" class="ai-typing-dots">
                 <span></span><span></span><span></span>
               </div>
+              <div
+                v-else-if="message.role === 'assistant'"
+                class="ai-md-body"
+              >
+                <div v-html="renderSimpleMarkdown(message.content)"></div>
+                <span v-if="message.isStreaming" class="ai-stream-cursor" aria-hidden="true"></span>
+                <div
+                  v-if="!message.isStreaming && message.content && index > 0"
+                  class="ai-msg-actions"
+                >
+                  <button
+                    type="button"
+                    class="ai-copy-btn"
+                    @click="copyReply(message.content)"
+                  >
+                    复制回答
+                  </button>
+                </div>
+              </div>
               <div v-else>{{ message.content }}</div>
-              <span v-if="message.isStreaming" style="margin-left: 2px">|</span>
             </div>
+          </div>
+
+          <div v-if="isLoggedIn && messages.length <= 1 && !isLoading" class="ai-quick-prompts">
+            <button
+              v-for="prompt in quickPrompts"
+              :key="prompt"
+              type="button"
+              class="ai-quick-chip"
+              @click="useQuickPrompt(prompt)"
+            >
+              {{ prompt }}
+            </button>
           </div>
         </main>
 
@@ -61,14 +99,15 @@
             v-model="userInput"
             class="ai-input"
             rows="1"
-            placeholder="有什么可以帮您的吗？试试问我：杭州有什么好吃的？"
+            :disabled="!isLoggedIn"
+            :placeholder="isLoggedIn ? '有什么可以帮您的吗？试试问我：杭州有什么好吃的？' : '请先登录后再提问...'"
             @keydown.enter.exact.prevent="sendMessage"
             @input="adjustTextareaHeight"
           ></textarea>
           <button
             class="ai-send-button"
             @click="isLoading ? stopResponse() : sendMessage()"
-            :disabled="!isLoading && !userInput.trim()"
+            :disabled="!isLoggedIn || (!isLoading && !userInput.trim())"
             :title="isLoading ? '停止回答' : '发送'"
             aria-label="发送消息"
           >
@@ -83,39 +122,145 @@
 </template>
 
 <script setup>
-// AI 探店助手：SSE 纯文本流逐字渲染（GET /api/ai/chat/stream）、AbortController 停止回答、
-// 开启新对话（重置会话 ID + 清空消息）；路由卸载时自动中断流（旧 MPA 页面 aiassistant.html 的 SPA 迁移版）
-import { ref, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
+// AI 探店助手：登录后使用的 SSE 纯文本流逐字渲染（GET /api/ai/chat/stream）、
+// AbortController 停止回答、安全 Markdown 渲染、快捷提问、401 自动转登录与卸载中断流
+import { ref, computed, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
+import { ElMessage } from 'element-plus'
+import { useUserStore } from '@/stores/user'
+import { renderSimpleMarkdown } from '@/utils/markdown'
 
 const router = useRouter()
+const userStore = useUserStore()
+
+const isLoggedIn = computed(() => userStore.isLoggedIn || !!sessionStorage.getItem('token'))
+const quickPrompts = [
+  '103茶餐厅有哪些正在上架的优惠券？',
+  '运河上街有哪些评分高的美食店铺？',
+  '推荐一家杭州适合聚会的 KTV',
+]
 
 const messages = ref([])
 const userInput = ref('')
 const isLoading = ref(false)
-const sessionId = ref(Date.now().toString())
+const sessionId = ref(createSessionId())
 const controller = ref(null)
 const chatContainer = ref(null)
 const textarea = ref(null)
+const autoScrollEnabled = ref(true)
+let scrollRafId = null
 
-// 消息变化自动滚动到底部
-watch(
-  messages,
-  () => {
-    scrollToBottom()
-  },
-  { deep: true }
-)
+function createSessionId() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  const chars = 'abcdefghijklmnopqrstuvwxyz0123456789'
+  let out = ''
+  for (let i = 0; i < 32; i++) {
+    out += chars[Math.floor(Math.random() * chars.length)]
+  }
+  return out
+}
+
+const AI_STATE_STORAGE_KEY = 'ai_chat_state'
 
 onMounted(() => {
+  if (isLoggedIn.value && restoreConversationState()) {
+    scheduleScrollToBottom(true)
+    nextTick(focusTextarea)
+    return
+  }
   startNewConversation()
-  nextTick(focusTextarea)
+  if (isLoggedIn.value) {
+    nextTick(focusTextarea)
+  }
 })
 
+function saveConversationState() {
+  if (!isLoggedIn.value) return
+  try {
+    const snapshot = {
+      sessionId: sessionId.value,
+      messages: messages.value
+        .filter((m) => !m.isLoading && m.content)
+        .slice(-20)
+        .map((m) => ({
+          role: m.role,
+          content: m.content,
+          isLoading: false,
+          isStreaming: false,
+        })),
+    }
+    sessionStorage.setItem(AI_STATE_STORAGE_KEY, JSON.stringify(snapshot))
+  } catch (e) {
+    // 忽略存储空间限制错误
+  }
+}
+
+function restoreConversationState() {
+  try {
+    const raw = sessionStorage.getItem(AI_STATE_STORAGE_KEY)
+    if (!raw) return false
+    const parsed = JSON.parse(raw)
+    if (parsed && parsed.sessionId && Array.isArray(parsed.messages) && parsed.messages.length > 0) {
+      sessionId.value = parsed.sessionId
+      messages.value = parsed.messages
+      return true
+    }
+  } catch (e) {
+    // 损坏数据忽略
+  }
+  return false
+}
+
+function clearConversationState() {
+  sessionStorage.removeItem(AI_STATE_STORAGE_KEY)
+}
+
+function copyReply(text) {
+  const notify = () => ElMessage.success('已复制回答内容')
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(notify).catch(() => fallbackCopy(text, notify))
+  } else {
+    fallbackCopy(text, notify)
+  }
+}
+
+function fallbackCopy(text, notify) {
+  const ta = document.createElement('textarea')
+  ta.value = text
+  ta.style.position = 'fixed'
+  ta.style.opacity = '0'
+  document.body.appendChild(ta)
+  ta.select()
+  try {
+    if (document.execCommand('copy')) notify()
+  } catch (e) {
+    // 忽略复制失败
+  }
+  document.body.removeChild(ta)
+}
+
 onBeforeUnmount(() => {
+  if (scrollRafId !== null) {
+    cancelAnimationFrame(scrollRafId)
+    scrollRafId = null
+  }
   // SPA 路由切换不会触发 beforeunload，必须在卸载时中断流式请求
   stopResponse()
 })
+
+function goToLogin() {
+  sessionStorage.setItem('login_from', location.pathname + location.search)
+  router.push('/login')
+}
+
+function handleChatScroll() {
+  const container = chatContainer.value
+  if (!container) return
+  const distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight
+  autoScrollEnabled.value = distanceFromBottom < 48
+}
 
 function handleClose() {
   if (isLoading.value) {
@@ -132,16 +277,29 @@ function handleClose() {
 
 function startNewConversation() {
   stopResponse()
+  clearConversationState()
   messages.value = []
-  sessionId.value = Date.now().toString()
+  sessionId.value = createSessionId()
+  autoScrollEnabled.value = true
   messages.value.push({
     role: 'assistant',
-    content: '你好! 我是您的专属AI探店助手,请问有什么能帮到您？',
+    content: '你好！我是您的专属 AI 探店助手，可以帮您查店铺评分、找商圈美食、查实时优惠券，请问有什么能帮到您？',
     isLoading: false,
     isStreaming: false,
   })
-  nextTick(scrollToBottom)
-  nextTick(focusTextarea)
+  scheduleScrollToBottom(true)
+  if (isLoggedIn.value) {
+    nextTick(focusTextarea)
+  }
+}
+
+function useQuickPrompt(prompt) {
+  if (!isLoggedIn.value) {
+    goToLogin()
+    return
+  }
+  userInput.value = prompt
+  sendMessage()
 }
 
 function adjustTextareaHeight() {
@@ -153,8 +311,15 @@ function adjustTextareaHeight() {
   el.style.height = Math.min(el.scrollHeight, 200) + 'px'
 }
 
-function scrollToBottom() {
-  nextTick(() => {
+function scheduleScrollToBottom(force = false) {
+  if (!force && !autoScrollEnabled.value) {
+    return
+  }
+  if (scrollRafId !== null) {
+    return
+  }
+  scrollRafId = requestAnimationFrame(() => {
+    scrollRafId = null
     const container = chatContainer.value
     if (container) {
       container.scrollTop = container.scrollHeight
@@ -173,6 +338,11 @@ function focusTextarea() {
 }
 
 function sendMessage() {
+  if (!isLoggedIn.value) {
+    ElMessage.warning('请先登录后再使用 AI 探店助手')
+    goToLogin()
+    return
+  }
   if (!userInput.value.trim() || isLoading.value) {
     return
   }
@@ -184,6 +354,7 @@ async function _sendMessage() {
     controller.value.abort()
   }
   controller.value = typeof AbortController !== 'undefined' ? new AbortController() : null
+  autoScrollEnabled.value = true
 
   const userMessage = {
     role: 'user',
@@ -204,12 +375,11 @@ async function _sendMessage() {
   const question = userInput.value.trim()
   userInput.value = ''
   adjustTextareaHeight()
-  scrollToBottom()
+  scheduleScrollToBottom(true)
   isLoading.value = true
 
   try {
     const options = { method: 'GET', headers: {} }
-    // 添加 token 到请求头
     const token = sessionStorage.getItem('token')
     if (token) {
       options.headers['authorization'] = token
@@ -222,9 +392,19 @@ async function _sendMessage() {
       '/api/ai/chat/stream?message=' +
         encodeURIComponent(question) +
         '&conversationId=' +
-        sessionId.value,
+        encodeURIComponent(sessionId.value),
       options
     )
+
+    if (response.status === 401) {
+      userStore.logout()
+      clearConversationState()
+      messages.value.pop()
+      ElMessage.warning('登录状态已失效，请重新登录')
+      goToLogin()
+      return
+    }
+
     if (!response.ok) {
       throw new Error('HTTP error! status: ' + response.status)
     }
@@ -234,7 +414,6 @@ async function _sendMessage() {
 
     if (!reader) {
       const text = await response.text()
-      // 检查是否是错误响应
       try {
         const jsonResp = JSON.parse(text)
         if (jsonResp.success === false && jsonResp.errorMsg) {
@@ -255,7 +434,6 @@ async function _sendMessage() {
         const { done, value } = await reader.read()
         if (done) {
           messages.value[messageIndex].isStreaming = false
-          // 检查完整响应是否是错误 JSON
           if (buffer.startsWith('{"success":false')) {
             try {
               const jsonErr = JSON.parse(buffer)
@@ -269,7 +447,6 @@ async function _sendMessage() {
           break
         }
         buffer += decoder.decode(value, { stream: true })
-        // 如果检测到错误 JSON，停止流式显示
         if (buffer.startsWith('{"success":false')) {
           messages.value[messageIndex].isStreaming = false
           try {
@@ -283,7 +460,7 @@ async function _sendMessage() {
           break
         }
         messages.value[messageIndex].content = buffer
-        scrollToBottom()
+        scheduleScrollToBottom()
       }
     }
   } catch (error) {
@@ -304,7 +481,8 @@ async function _sendMessage() {
       finalMessage.isStreaming = false
     }
     controller.value = null
-    scrollToBottom()
+    saveConversationState()
+    scheduleScrollToBottom()
   }
 }
 

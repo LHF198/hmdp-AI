@@ -11,36 +11,44 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.advisor.vectorstore.QuestionAnswerAdvisor;
 import org.springframework.ai.document.Document;
+import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.ai.transformer.splitter.TokenTextSplitter;
 import org.springframework.ai.vectorstore.SearchRequest;
 import org.springframework.ai.vectorstore.SimpleVectorStore;
 import org.springframework.ai.vectorstore.VectorStore;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.health.contributor.Health;
+import org.springframework.boot.health.contributor.HealthIndicator;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 import org.springframework.data.redis.core.StringRedisTemplate;
 
+import com.hmdp.ai.rag.KnowledgeDocumentChunks;
 import com.hmdp.ai.rag.store.FileVectorSnapshotRepository;
+import com.hmdp.ai.rag.store.PgVectorKnowledgeStore;
 import com.hmdp.ai.rag.store.RedisVectorSnapshotRepository;
 import com.hmdp.ai.rag.store.VectorSnapshotRepository;
+import com.zaxxer.hikari.HikariDataSource;
 
 /**
  * 简易 RAG 知识库（对齐参考项目 Easy-RAG 思路）： 启动时将 classpath:knowledge/ 下的 markdown
- * 文档切分并向量化， 存入内存向量库 {@link SimpleVectorStore}，供 {@link QuestionAnswerAdvisor}
- * 检索。
+ * 文档切分并向量化，存入所选向量库，供 {@link QuestionAnswerAdvisor} 检索。
  *
  * <p>
  * 知识文档内容来自 hmdp 业务库的店铺/优惠券说明，使 AI 能回答 "平台有哪些店铺分类""某个商圈有哪些店"等知识型问题。
  *
  * <p>
- * 向量快照的持久化介质由 {@code app.ai.rag.store} 决定（检索始终在内存完成，性能一致）：
+ * 向量存储由 {@code app.ai.rag.store} 决定：
  * <ul>
  * <li>{@code simple}（默认）：本地 JSON 文件（{@link FileVectorSnapshotRepository}），兼容现状；</li>
  * <li>{@code redis}：普通 Redis 字符串（{@link RedisVectorSnapshotRepository}），生产推荐——
  * 无需 RediSearch/Redis Stack，多实例共享、重启不丢、不依赖工作目录。</li>
+ * <li>{@code pgvector}：独立 PostgreSQL 知识库，持久化并检索向量，业务数据仍使用 MySQL。</li>
  * </ul>
  */
 @Configuration
@@ -59,9 +67,10 @@ public class RagConfig {
     private static final double SIMILARITY_THRESHOLD = 0.5;
 
     @Bean
-    public VectorStore vectorStore(org.springframework.ai.embedding.EmbeddingModel embeddingModel,
-            VectorSnapshotRepository snapshotRepository,
-            @Value("${app.ai.rag.rebuild:false}") boolean rebuild) {
+    public VectorStore vectorStore(EmbeddingModel embeddingModel,
+            ObjectProvider<VectorSnapshotRepository> snapshotRepositories,
+            @Value("${app.ai.rag.rebuild:false}") boolean rebuild,
+            @Value("${app.ai.rag.store:simple}") String storeType, Environment environment) {
         SimpleVectorStore store = SimpleVectorStore.builder(embeddingModel).build();
 
         // 降级模式（无 AI_API_KEY，注入 FallbackEmbeddingModel，embed() 返回全 1 占位向量）：
@@ -71,6 +80,10 @@ public class RagConfig {
             return store;
         }
 
+        if ("pgvector".equals(storeType)) {
+            return pgVectorStore(embeddingModel, environment, rebuild);
+        }
+        VectorSnapshotRepository snapshotRepository = snapshotRepositories.getObject();
         // 优先加载已持久化的向量快照，避免每次重启重复调用 embedding API（省配额、加快启动）
         if (!rebuild && snapshotRepository.load(store)) {
             return store;
@@ -89,6 +102,50 @@ public class RagConfig {
             }
         }
         return store;
+    }
+
+    private PgVectorKnowledgeStore pgVectorStore(EmbeddingModel embeddingModel,
+            Environment environment, boolean rebuild) {
+        HikariDataSource dataSource = new HikariDataSource();
+        dataSource.setPoolName("hmdp-ai-pgvector");
+        dataSource.setJdbcUrl(environment.getRequiredProperty("app.ai.rag.pgvector.url"));
+        dataSource.setUsername(environment.getRequiredProperty("app.ai.rag.pgvector.username"));
+        dataSource.setPassword(environment.getRequiredProperty("app.ai.rag.pgvector.password"));
+        dataSource.setMaximumPoolSize(2);
+        dataSource.setMinimumIdle(0);
+        dataSource.setConnectionTimeout(1500);
+        dataSource.setInitializationFailTimeout(-1);
+        dataSource.addDataSourceProperty("connectTimeout", "2");
+        dataSource.addDataSourceProperty("socketTimeout", "5");
+        PgVectorKnowledgeStore store = new PgVectorKnowledgeStore(dataSource, embeddingModel,
+                environment.getProperty("app.ai.rag.pgvector.schema", "hmdp_ai"));
+        try {
+            if (environment.getProperty("spring.ai.openai.embedding.dimensions", Integer.class, 1024)
+                    != KnowledgeDocumentChunks.DIMENSIONS) {
+                throw new IllegalArgumentException("pgvector 知识库要求 1024 维，修改维度需同步调整表结构并全量重建");
+            }
+            List<Document> documents = KnowledgeDocumentChunks.from(loadKnowledgeDocuments(),
+                    environment.getRequiredProperty("spring.ai.openai.embedding.model"));
+            store.synchronize(documents, rebuild);
+        } catch (RuntimeException e) {
+            log.warn("pgvector 初始化失败，跳过知识库增强，业务和对话仍可使用：{}", e.getClass().getSimpleName());
+        }
+        return store;
+    }
+
+    @Bean
+    public HealthIndicator ragHealthIndicator(VectorStore vectorStore,
+            EmbeddingModel embeddingModel,
+            @Value("${app.ai.rag.store:simple}") String storeType) {
+        return () -> {
+            if (embeddingModel instanceof FallbackEmbeddingModel) {
+                return Health.unknown().withDetail("rag", "未配置 AI Key").build();
+            }
+            if (vectorStore instanceof PgVectorKnowledgeStore pgvector) {
+                return pgvector.health();
+            }
+            return Health.up().withDetail("store", storeType).build();
+        };
     }
 
     /**

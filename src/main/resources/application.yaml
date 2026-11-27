@@ -40,6 +40,7 @@ spring:
         temperature: 0.7
       embedding:
         model: text-embedding-v4
+        dimensions: 1024
       # ---------- 备选一：DeepSeek 对话 + DashScope 嵌入（聊天用 DeepSeek，知识库嵌入仍需 DashScope） ----------
       # api-key: ${AI_API_KEY:sk-xxxx}
       # base-url: ${AI_BASE_URL:https://api.deepseek.com}
@@ -70,12 +71,15 @@ app:
       enabled: true       # 总开关
       per-minute: 30      # 每 IP 每分钟最大请求数
     rag:
-      # 向量快照存储介质：simple（本地 JSON 文件，默认）| redis（普通 Redis 字符串，生产推荐）
-      # 检索始终在内存 SimpleVectorStore 完成（实测 3 条向量 0.14ms），快照仅作持久化：
-      #   simple = 本地 JSON 文件（store-path）；redis = 普通 Redis 字符串（redis-key），
-      #   无需 RediSearch/Redis Stack，多实例共享、重启不丢、不依赖工作目录
-      store: simple
+      # simple / redis：内存检索＋文件/Redis 快照；pgvector：独立 PostgreSQL 存储与检索
+      store: ${HMDP_RAG_STORE:simple}
       store-path: data/ai-vector-store.json  # simple 模式快照文件：重启免重复向量化（省 embedding 配额、加快启动）
                                             # 支持绝对路径；生产 java -jar 启动建议配绝对路径以规避工作目录差异
       redis-key: ai:vector:snapshot         # redis 模式快照键
-      rebuild: false      # 是否忽略快照强制重建（知识库文档更新后删除快照文件或改为 true 重建）
+      rebuild: false      # 强制重建；pgvector 默认增量同步，显式置 true 时全部重新向量化
+      pgvector:
+        # 仅 store=pgvector 且有 AI Key 时连接；与 spring.datasource 的业务 MySQL 隔离
+        url: ${HMDP_PG_URL:jdbc:postgresql://localhost:5432/hmdp_vector}
+        username: ${HMDP_PG_USERNAME:hmdp}
+        password: ${HMDP_PG_PASSWORD:}
+        schema: hmdp_ai

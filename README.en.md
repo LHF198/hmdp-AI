@@ -96,7 +96,8 @@ src/main/resources/
 ### AI Shop Assistant
 - Intelligent Q&A (OpenAI-protocol-compatible models, SSE streaming supported)
 - Multi-turn chat memory (**Redis-persisted**, configurable TTL, switchable to in-memory)
-- RAG knowledge base augmentation (`knowledge/*.md` vectorized into an in-memory vector store at startup)
+- RAG knowledge base augmentation (`knowledge/*.md` supports in-memory search with file/Redis snapshots, or a dedicated PostgreSQL + pgvector store)
+- [pgvector setup, data source isolation and tests](docs/pgvector-handoff.md): business data and transactions remain in MySQL
 - Business tool calling (the model queries shops / vouchers on demand to answer real-time questions)
 
 ## API Overview
@@ -163,8 +164,8 @@ src/main/resources/
 ### AI Assistant `/api/ai`
 | Method | Path | Description |
 |------|------|------|
-| GET | `/api/ai/chat/stream` | Streaming Q&A (plain-text stream, character-by-character rendering) |
-| GET | `/api/ai/health` | Health check |
+| GET | `/api/ai/chat/stream` | Streaming Q&A (login required; server-scoped memory per userId with 1-day TTL, plain-text stream) |
+| GET | `/api/ai/health` | Health check (anonymous) |
 
 ### Follow `/follow`
 | Method | Path | Description |

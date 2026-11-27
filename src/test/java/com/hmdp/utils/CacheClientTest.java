@@ -7,7 +7,16 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -149,6 +158,108 @@ class CacheClientTest {
         }
         // 异常路径也必须释放锁，避免死锁
         verify(stringRedisTemplate).execute(any(), eq(java.util.Collections.singletonList("lock:shop:1")), any());
+    }
+
+    @Test
+    void mutex_shouldReturnCachedEntityOnDoubleCheckAfterAcquiringLockWithoutDbQuery() {
+        Shop populated = shop(1L, "并发已回填店铺");
+        // 首次读取未命中，持锁后二次检查命中实体
+        when(valueOperations.get(KEY)).thenReturn(null, JSONUtil.toJsonStr(populated));
+        when(valueOperations.setIfAbsent(anyString(), anyString(), anyLong(), any(TimeUnit.class))).thenReturn(true);
+        Function<Long, Shop> dbFallback = mock(Function.class);
+
+        Shop result = cacheClient.queryWithMutex("cache:shop:", 1L, Shop.class, dbFallback, TTL, TimeUnit.MINUTES);
+
+        assertEquals("并发已回填店铺", result.getName());
+        verify(dbFallback, never()).apply(any());
+        verify(stringRedisTemplate).execute(any(), eq(java.util.Collections.singletonList("lock:shop:1")), any());
+    }
+
+    @Test
+    void mutex_shouldReturnNullOnDoubleCheckEmptyPlaceholderAfterAcquiringLock() {
+        // 首次读取未命中，持锁后二次检查命中空值占位 ""
+        when(valueOperations.get(KEY)).thenReturn(null, "");
+        when(valueOperations.setIfAbsent(anyString(), anyString(), anyLong(), any(TimeUnit.class))).thenReturn(true);
+        Function<Long, Shop> dbFallback = mock(Function.class);
+
+        Shop result = cacheClient.queryWithMutex("cache:shop:", 1L, Shop.class, dbFallback, TTL, TimeUnit.MINUTES);
+
+        assertNull(result);
+        verify(dbFallback, never()).apply(any());
+        verify(stringRedisTemplate).execute(any(), eq(java.util.Collections.singletonList("lock:shop:1")), any());
+    }
+
+    @Test
+    void mutex_shouldRecheckCacheBeforeTimeoutFallbackWithoutUnlocking() {
+        // 首次与重试期间始终拿不到锁，但降级直查前再次读缓存命中实体
+        Shop populated = shop(1L, "超时前已填充");
+        when(valueOperations.setIfAbsent(anyString(), anyString(), anyLong(), any(TimeUnit.class))).thenReturn(false);
+        when(valueOperations.get(KEY)).thenReturn(null, JSONUtil.toJsonStr(populated));
+        Function<Long, Shop> dbFallback = mock(Function.class);
+
+        Shop result = cacheClient.queryWithMutex("cache:shop:", 1L, Shop.class, dbFallback, TTL, TimeUnit.MINUTES);
+
+        assertEquals("超时前已填充", result.getName());
+        verify(dbFallback, never()).apply(any());
+        verify(stringRedisTemplate, never()).execute(any(), anyList(), any());
+    }
+
+    @Test
+    void mutex_concurrentColdKeyQueriesShouldHitDbOnlyOnce() throws Exception {
+        // 使用线程安全内存 KV 模拟 Redis：验证 16 并发冷 key 仅回源 DB 一次
+        Map<String, String> store = new ConcurrentHashMap<>();
+        StringRedisTemplate concurrentTemplate = mock(StringRedisTemplate.class);
+        ValueOperations<String, String> concurrentOps = mock(ValueOperations.class);
+        when(concurrentTemplate.opsForValue()).thenReturn(concurrentOps);
+        when(concurrentOps.get(anyString())).thenAnswer(inv -> store.get(inv.getArgument(0, String.class)));
+        when(concurrentOps.setIfAbsent(anyString(), anyString(), anyLong(), any(TimeUnit.class)))
+                .thenAnswer(inv -> store.putIfAbsent(
+                        inv.getArgument(0, String.class),
+                        inv.getArgument(1, String.class)) == null);
+        org.mockito.Mockito.doAnswer(inv -> {
+            store.put(inv.getArgument(0, String.class), inv.getArgument(1, String.class));
+            return null;
+        }).when(concurrentOps).set(anyString(), anyString(), anyLong(), any(TimeUnit.class));
+        when(concurrentTemplate.execute(any(), anyList(), any())).thenAnswer(inv -> {
+            List<?> keys = inv.getArgument(1, List.class);
+            String lockKey = String.valueOf(keys.get(0));
+            Object valArg = inv.getArgument(2, Object.class);
+            String expectedVal = valArg == null ? null : valArg.toString();
+            return store.remove(lockKey, expectedVal) ? 1L : 0L;
+        });
+
+        CacheClient concurrentClient = new CacheClient(concurrentTemplate);
+        AtomicInteger dbCount = new AtomicInteger(0);
+        Function<Long, Shop> slowDb = id -> {
+            dbCount.incrementAndGet();
+            try {
+                Thread.sleep(120);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return shop(id, "冷启动仅查一次");
+        };
+
+        int threads = 16;
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        CountDownLatch ready = new CountDownLatch(threads);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<Shop>> futures = new ArrayList<>();
+        for (int i = 0; i < threads; i++) {
+            futures.add(pool.submit(() -> {
+                ready.countDown();
+                start.await();
+                return concurrentClient.queryWithMutex("cache:shop:", 1L, Shop.class, slowDb, TTL, TimeUnit.MINUTES);
+            }));
+        }
+        ready.await();
+        start.countDown();
+        for (Future<Shop> future : futures) {
+            assertEquals("冷启动仅查一次", future.get(5, TimeUnit.SECONDS).getName());
+        }
+        pool.shutdownNow();
+
+        assertEquals(1, dbCount.get());
     }
 
     // ==================== queryWithLogicalExpire：逻辑过期解决击穿 ====================

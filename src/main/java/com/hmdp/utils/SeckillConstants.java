@@ -30,8 +30,21 @@ public final class SeckillConstants {
     public static final String STREAM_ORDERS = "stream.orders";
     /** 秒杀订单死信队列 Stream：多次处理失败的消息落盘于此，便于人工排查/重放 */
     public static final String STREAM_ORDERS_DLQ = "stream.orders.dlq";
+    /** 死信队列去重集合：以原 Stream 消息 ID 去重，防止写入 DLQ 后 XACK 失败导致重复死信 */
+    public static final String STREAM_ORDERS_DLQ_SEEN = "seckill:dlq:seen";
     /** 秒杀订单消费者组 */
     public static final String STREAM_GROUP = "g1";
     /** 秒杀订单消费者 */
     public static final String STREAM_CONSUMER = "c1";
+
+    // ==================== 死信失败类别 ====================
+
+    /** 载荷字段缺失或非法（永久坏消息） */
+    public static final String DLQ_CATEGORY_MALFORMED = "MALFORMED_PAYLOAD";
+    /** 同一用户+券不同订单 ID 冲突（不可冒充原订单成功） */
+    public static final String DLQ_CATEGORY_CONFLICT = "USER_VOUCHER_CONFLICT";
+    /** 数据库库存不足（与 Redis 预扣存在差异，需人工核对） */
+    public static final String DLQ_CATEGORY_STOCK_EXHAUSTED = "DB_STOCK_EXHAUSTED";
+    /** 超过最大重试次数的不可恢复失败 */
+    public static final String DLQ_CATEGORY_PERMANENT = "PERMANENT_FAILURE";
 }

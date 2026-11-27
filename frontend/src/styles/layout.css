@@ -187,14 +187,15 @@
   width: 20%;
   height: 100%;
   text-align: center;
-  color: #5c6166;
+  color: var(--text-weak);
   cursor: pointer;
   position: relative;
-  /* 图标+文字纵向堆叠并整体居中：旧实现无此设置，文字被挤到盒底（与图标错位 16px） */
+  /* 图标+文字纵向堆叠并整体居中 */
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 2px;
   transition: color var(--dur-base) ease, transform var(--dur-base) var(--ease),
     filter var(--dur-base) ease;
 }
@@ -221,10 +222,9 @@
 }
 
 .foot-text {
-  font-size: 8px;
-  line-height: 1;
-  /* 小字贴图标下方（旧 MPA 语义），避免文字被 flex 中线推向盒底造成"图标高悬、文字沉底"的视觉失衡 */
-  margin-top: -4px;
+  font-size: 10px;
+  line-height: 1.1;
+  margin-top: 2px;
 }
 
 /* 选中态：品牌色替代旧的纯黑，与全站主色统一 */

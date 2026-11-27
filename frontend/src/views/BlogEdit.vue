@@ -8,7 +8,7 @@
       <div class="blog-edit-header">
         <div class="header-cancel-btn" @click="goBack">取消</div>
         <div class="header-title">发笔记<el-icon :size="16"><InfoFilled /></el-icon></div>
-        <div class="header-commit-btn" @click="submitBlog">发布</div>
+        <div class="header-commit-btn" @click="submitBlog">{{ submitting ? '发布中...' : '发布' }}</div>
       </div>
     </Teleport>
 
@@ -21,10 +21,18 @@
           </div>
           <div class="section-pill" v-if="fileList.length">{{ fileList.length }} 张</div>
         </div>
-        <input type="file" @change="fileSelected" name="file" ref="fileInput" class="file-input-hidden" />
+        <input
+          type="file"
+          accept="image/*"
+          multiple
+          @change="fileSelected"
+          name="file"
+          ref="fileInput"
+          class="file-input-hidden"
+        />
         <div class="upload-btn" @click="openFileDialog">
           <el-icon :size="24"><Camera /></el-icon>
-          <div class="upload-tip">上传照片</div>
+          <div class="upload-tip">{{ uploading ? '上传中...' : '上传照片' }}</div>
         </div>
         <div class="pic-list">
           <div class="pic-box" v-for="(f, i) in fileList" :key="i">
@@ -79,7 +87,7 @@
           </div>
           <div class="search-input">
             <el-icon :size="16" @click="queryShops"><Search /></el-icon>
-            <input v-model="shopName" type="text" placeholder="搜索商户名称" />
+            <input v-model="shopName" type="text" placeholder="搜索商户名称" @keyup.enter="queryShops" />
           </div>
         </div>
         <div class="shop-list">
@@ -98,9 +106,9 @@
 <script setup>
 // 笔记发布/编辑页：图文上传、正文编辑、选择关联店铺与城市，发布后跳转笔记详情
 // （旧 MPA 页面 blog-edit.html 的 SPA 迁移版）
-import { ref, onMounted } from 'vue'
+import { ref, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { blogApi } from '@/api/blog'
 import { shopApi } from '@/api/shop'
 import { userApi } from '@/api/user'
@@ -121,6 +129,9 @@ const selectedShop = ref({})
 const city = ref('杭州')
 const cities = ref([])
 const fileInput = ref(null)
+const uploading = ref(false)
+const submitting = ref(false)
+let shopSearchTimer = null
 
 onMounted(() => {
   // 读取主页选择的城市
@@ -132,6 +143,20 @@ onMounted(() => {
   cities.value = CITY_DATA.reduce((acc, p) => acc.concat(p.cities), [])
   checkLogin()
   queryShops()
+})
+
+onBeforeUnmount(() => {
+  if (shopSearchTimer) {
+    clearTimeout(shopSearchTimer)
+    shopSearchTimer = null
+  }
+})
+
+watch(shopName, () => {
+  if (shopSearchTimer) clearTimeout(shopSearchTimer)
+  shopSearchTimer = setTimeout(() => {
+    queryShops()
+  }, 300)
 })
 
 function selectCity(c) {
@@ -152,25 +177,64 @@ function selectShop(s) {
 }
 
 function submitBlog() {
-  const data = { ...params.value }
+  if (submitting.value) return
+  const title = (params.value.title || '').trim()
+  const content = (params.value.content || '').trim()
+  if (fileList.value.length === 0) {
+    ElMessage.warning('请至少上传一张探店照片')
+    return
+  }
+  if (!title) {
+    ElMessage.warning('请填写笔记标题')
+    return
+  }
+  if (!content) {
+    ElMessage.warning('请填写正文内容')
+    return
+  }
+  if (!selectedShop.value.id) {
+    ElMessage.warning('请选择关联商户')
+    showDialog.value = true
+    return
+  }
+  submitting.value = true
+  const data = { ...params.value, title, content }
   data.images = fileList.value.join(',')
   data.shopId = selectedShop.value.id
   blogApi
     .publish(data)
-    .then(() => router.push('/profile'))
+    .then(() => {
+      ElMessage.success('发布成功')
+      router.push('/profile')
+    })
     .catch((err) => ElMessage.error(err))
+    .finally(() => {
+      submitting.value = false
+    })
 }
 
 function openFileDialog() {
+  if (uploading.value) return
   fileInput.value.click()
 }
 
-function fileSelected() {
-  const file = fileInput.value.files[0]
-  blogApi
-    .upload(file)
-    .then(({ data }) => fileList.value.push('/imgs' + data))
-    .catch((err) => ElMessage.error(err))
+async function fileSelected() {
+  const files = Array.from(fileInput.value.files || [])
+  if (!files.length) return
+  uploading.value = true
+  try {
+    for (const file of files) {
+      const { data } = await blogApi.upload(file)
+      fileList.value.push('/imgs' + data)
+    }
+  } catch (err) {
+    ElMessage.error(err)
+  } finally {
+    uploading.value = false
+    if (fileInput.value) {
+      fileInput.value.value = ''
+    }
+  }
 }
 
 function deletePic(i) {
@@ -196,7 +260,21 @@ function checkLogin() {
 }
 
 function goBack() {
-  router.back()
+  const hasDraft =
+    !!(params.value.title || '').trim() ||
+    !!(params.value.content || '').trim() ||
+    fileList.value.length > 0
+  if (!hasDraft) {
+    router.back()
+    return
+  }
+  ElMessageBox.confirm('当前有未发布的图文内容，确定放弃并返回吗？', '确认离开', {
+    confirmButtonText: '离开',
+    cancelButtonText: '继续编辑',
+    type: 'warning',
+  })
+    .then(() => router.back())
+    .catch(() => {})
 }
 </script>
 

@@ -1,6 +1,10 @@
 # ============ 开发环境（默认 profile，本地开箱即用） ============
 # 数据库/Redis 均指向本机；AI 密钥通过环境变量注入（优先 AI_API_KEY，兼容 API_KEY）
 app:
+  ai:
+    rag:
+      pgvector:
+        password: ${HMDP_PG_PASSWORD:hmdp_dev_password}
   demo:
     # 演示环境无短信通道：验证码回显给前端展示（生产 profile 未配置该开关，默认不回显）
     echo-code: true

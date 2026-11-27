@@ -1,0 +1,13 @@
+{
+    "configurations": [
+        {
+            "type": "java",
+            "name": "Spring Boot-HmDianPingApplication<hm-dianping>",
+            "request": "launch",
+            "cwd": "${workspaceFolder}",
+            "mainClass": "com.hmdp.HmDianPingApplication",
+            "projectName": "hm-dianping",
+            "args": ""
+        }
+    ]
+}

@@ -9,11 +9,13 @@
     <div class="content">
       <div class="login-form">
         <el-input placeholder="请输入手机号" v-model="form.phone"> </el-input>
-        <el-input placeholder="请输入密码" v-model="form.password" type="password" show-password> </el-input>
+        <el-input placeholder="请输入密码" v-model="form.password" type="password" show-password @keyup.enter="login"> </el-input>
         <div class="form-tip">
           <a href="javascript:void(0)" @click="goCode">忘记密码？用验证码登录</a>
         </div>
-        <el-button type="primary" class="login-btn" @click="login">登录</el-button>
+        <el-button type="primary" class="login-btn" :loading="submitting" @click="login">
+          {{ submitting ? '登录中...' : '登录' }}
+        </el-button>
         <div class="form-right">
           <a href="/app/login" @click.prevent="goCode">验证码登录</a>
         </div>
@@ -45,20 +47,23 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { userApi } from '@/api/user'
 import { useUserStore } from '@/stores/user'
-import { loginRedirectUrl } from '@/utils/date'
+import { loginRedirectRoute } from '@/utils/date'
 
 const router = useRouter()
 const userStore = useUserStore()
 
 const agreed = ref(false)
+const submitting = ref(false)
 const form = ref({})
 const showAgreement = ref(false) // 协议详情折叠状态
 
 function login() {
+  if (submitting.value) return
   if (!agreed.value) {
     ElMessage.error('请先确认阅读用户协议！')
     return
   }
+  submitting.value = true
   userApi
     .login(form.value)
     .then(({ data }) => {
@@ -66,10 +71,13 @@ function login() {
         // 保存用户信息到 session（与旧页面共用存储）
         userStore.setToken(data)
       }
-      // 返回触发登录的来源页（无来源页则回首页）
-      location.href = loginRedirectUrl()
+      // SPA 路由平滑跳转来源页
+      router.replace(loginRedirectRoute())
     })
     .catch((err) => ElMessage.error(err))
+    .finally(() => {
+      submitting.value = false
+    })
 }
 
 function goBack() {

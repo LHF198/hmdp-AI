@@ -26,9 +26,9 @@
     <div class="content">
       <el-tabs v-model="activeName" @tab-click="handleClick">
         <el-tab-pane label="笔记" name="1">
-          <div v-for="b in blogs" :key="b.id" class="blog-item">
+          <div v-for="b in blogs" :key="b.id" class="blog-item" @click="toBlogDetail(b.id)">
             <div class="blog-img">
-              <img :src="b.images.split(',')[0]" alt="" />
+              <img :src="firstImage(b.images)" alt="" />
             </div>
             <div class="blog-info">
               <div class="blog-title">{{ b.title }}</div>
@@ -61,7 +61,7 @@
 
 <script setup>
 // 他人主页：展示他人头像昵称/简介/笔记列表，支持关注/取关与共同关注展示；路由参数 id
-import { ref, onMounted } from 'vue'
+import { ref, watch, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { userApi } from '@/api/user'
@@ -83,6 +83,20 @@ const commonFollows = ref([]) // 共同关注
 onMounted(() => {
   queryUser()
 })
+
+watch(
+  () => route.params.id,
+  (newId, oldId) => {
+    if (newId && newId !== oldId) {
+      activeName.value = '1'
+      followed.value = false
+      commonFollows.value = []
+      blogs.value = []
+      info.value = {}
+      queryUser()
+    }
+  }
+)
 
 function queryBlogs() {
   blogApi
@@ -175,6 +189,16 @@ function handleClick(t) {
 function toOtherInfo(id) {
   router.push('/user/' + id)
 }
+
+function toBlogDetail(blogId) {
+  if (blogId) {
+    router.push('/blog/' + blogId)
+  }
+}
+
+function firstImage(images) {
+  return (images || '').split(',')[0]
+}
 </script>
 
 <style>
@@ -195,7 +219,7 @@ function toOtherInfo(id) {
   width: 100%;
   height: 100%;
   border-radius: 50%;
-  background: #eee;
+  background: var(--surface-inset);
 }
 .follow-info-name {
   flex: 1;

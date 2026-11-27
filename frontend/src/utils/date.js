@@ -49,3 +49,20 @@ export function loginRedirectUrl() {
   }
   return import.meta.env.BASE_URL
 }
+
+/**
+ * 登录成功后的 SPA 内部路由路径（剥离 Vite BASE_URL 前缀，避免整页刷新白屏）
+ */
+export function loginRedirectRoute() {
+  const from = sessionStorage.getItem('login_from')
+  sessionStorage.removeItem('login_from')
+  if (from && !from.includes('/login')) {
+    const base = (import.meta.env.BASE_URL || '/').replace(/\/$/, '')
+    if (base && from.startsWith(base)) {
+      const stripped = from.slice(base.length)
+      return stripped.startsWith('/') ? stripped : '/' + stripped
+    }
+    return from.startsWith('/') ? from : '/' + from
+  }
+  return '/'
+}
