@@ -96,7 +96,7 @@ class PgvectorApplicationIntegrationTest {
             assertTrue(connection.getMetaData().getURL().startsWith("jdbc:mysql:"));
         }
         assertNotNull(shopMapper.selectById(1L));
-        assertFalse(shopQueryTool.queryShops("美食").isEmpty());
+        assertFalse(shopQueryTool.queryShops("美食", null).isEmpty());
         assertFalse(vectorStore.similaritySearch("平台店铺分类").isEmpty());
         assertEquals(Status.UP, context.getBean("ragHealthIndicator", HealthIndicator.class).health().getStatus());
         assertShopEndpoint();
@@ -104,7 +104,7 @@ class PgvectorApplicationIntegrationTest {
         pgJdbc().execute("DROP TABLE " + SCHEMA + ".knowledge_vector");
         assertTrue(vectorStore.similaritySearch("平台店铺分类").isEmpty());
         assertEquals(Status.UNKNOWN, context.getBean("ragHealthIndicator", HealthIndicator.class).health().getStatus());
-        assertFalse(shopQueryTool.queryVouchers(1L).isEmpty());
+        assertFalse(shopQueryTool.queryVouchers(1L, null).isEmpty());
         assertShopEndpoint();
     }
 
