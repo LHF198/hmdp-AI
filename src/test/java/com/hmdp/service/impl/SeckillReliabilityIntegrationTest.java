@@ -128,7 +128,7 @@ class SeckillReliabilityIntegrationTest {
         long userId = 990001L;
         int concurrency = 50;
 
-        ExecutorService pool = Executors.newFixedThreadPool(16);
+        ExecutorService pool = Executors.newFixedThreadPool(concurrency);
         CountDownLatch ready = new CountDownLatch(concurrency);
         CountDownLatch start = new CountDownLatch(1);
         List<Future<Result>> futures = new ArrayList<>();
@@ -169,7 +169,7 @@ class SeckillReliabilityIntegrationTest {
         Long voucherId = createTestSeckillVoucher(1);
         int concurrency = 50;
 
-        ExecutorService pool = Executors.newFixedThreadPool(16);
+        ExecutorService pool = Executors.newFixedThreadPool(concurrency);
         CountDownLatch ready = new CountDownLatch(concurrency);
         CountDownLatch start = new CountDownLatch(1);
         List<Future<Result>> futures = new ArrayList<>();
