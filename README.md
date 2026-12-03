@@ -1,327 +1,167 @@
-# 黑马点评
+# 探味 AI（LocalMate）— 本地生活 AI 探店 Agent 与高并发秒杀平台
 
 > [English](README.en.md) | 中文
 
-基于 Spring Boot 的本地生活服务点评平台，涵盖用户系统、商铺管理、内容分享、优惠券秒杀等核心业务场景，并集成 AI 探店助手（智能问答 + RAG 知识库 + 业务工具调用）。
+基于 **Spring Boot 4.1 + Spring AI 2.0 + PostgreSQL/pgvector + Redis 7/Redisson + Vue 3 SPA** 构建的本地生活服务与 AI 探店平台。项目在经典商铺/笔记/关注/优惠券业务底座上，重点打通两条可验证的核心工程与产品主线：
+
+1. **AI 探店 Agent 闭环（推荐 → 转化 → 反馈 → 评测迭代）**：非结构化规则/攻略走 `pgvector` RAG、实时商铺/预算筛店/真实笔记口碑/查券走只读 Function Calling，升级标准 **SSE 事件流**并由服务端确定性下发**防幻觉商铺与优惠券直达卡片**，配套埋点落库、`/ai/insights` 指标与 Badcase 回流看板及 **52 题真实模型 v1→v2 评测对比**。
+2. **高并发秒杀可靠性闭环**：Redis Lua 库存与一人一单原子预扣 + Redis Stream 异步消费，补齐启动/运行期 `pending` 主动恢复、`NOGROUP` 自动建组、幂等去重与 `dlq_transfer.lua` 原子死信转移，并通过隔离集成测试与 **3 轮并发压测完成零超卖/零差额对账实证**。
+
+---
+
+## 系统架构
+
+```mermaid
+flowchart LR
+    U["Vue 3 SPA (探味 AI / 指标看板)"] -->|"/api/ai/chat/stream (SSE)"| AI["ChatController & AssistantService"]
+    U -->|"/api/shop /blog /voucher-order"| BIZ["业务 Controller / Service"]
+    AI -->|"非结构化规则 FAQ / 商圈攻略"| PG["PostgreSQL + pgvector (1024维 HNSW)"]
+    AI -->|"实时筛店 / 口碑笔记 / 在售券 (只读)"| TOOL["ShopQueryTool + AiTurnContext"]
+    AI -->|"u:userId:cid 会话记忆 (TTL 1天)"| REDIS["Redis 7 + Redisson"]
+    TOOL -->|"MySQL 只读查询"| MYSQL["MySQL 8.0/8.4 (业务库)"]
+    AI -->|"status / delta / 防幻觉 cards / done"| U
+    U -->|"卡片点击 CTR / 点赞点踩归因"| LOG["tb_ai_chat_log → /ai/insights"]
+    LOG -->|"脱敏导出 JSONL"| EVAL["RagLiveEvaluationTest (dataset v1→v2)"]
+    BIZ -->|"seckill.lua / CacheClient / Stream + DLQ"| REDIS
+    BIZ -->|"事务落单 / 唯一键兜底"| MYSQL
+```
+
+---
+
+## 核心交互展示（实机截图）
+
+| AI 探店流式回答 + 防幻觉商铺/券直达卡片 | 点踩归因与 Badcase 采集面板 | `/ai/insights` 指标与 Badcase 回流看板 |
+| :---: | :---: | :---: |
+| ![AI 探店与防幻觉卡片](docs/assets/ai-chat-cards.png) | ![点踩归因反馈面板](docs/assets/ai-feedback-panel.png) | ![AI 指标与 Badcase 看板](docs/assets/ai-insights-dashboard.png) |
+
+---
+
+## 实测数据总览（全部可回溯原始记录）
+
+### 1. RAG / Agent 真实模型评测对比（`pgvector` + `qwen-flash` + `text-embedding-v4`）
+
+| 指标 | v1 基线（40 题 / 4 片段） | v2 演进（52 题 / 13 片段） | 原始证据 |
+|---|---:|---:|---|
+| 可检索知识题 Hit@3 | `15 / 15` (100.0%) | **`21 / 21` (100.0%)** | [v1 报告](docs/eval/rag-eval-20261203-202938-report.md) · [v2 报告](docs/eval/rag-eval-v2-20261203-204526-report.md) |
+| 可检索知识题 Recall@3 宏平均 | `1.000` | **`1.000`** | [v1 JSONL](docs/eval/rag-eval-20261203-202938.jsonl) · [v2 JSONL](docs/eval/rag-eval-v2-20261203-204526.jsonl) |
+| 应调工具题实际触发率 | 未埋点 | **`26 / 27` (96.3%)** | [评测与 Badcase 复盘](docs/eval/rag-agent-eval-review.md) |
+| 机械套话违规率（Prompt Rule 4） | `7 / 40` (17.5%) | **`6 / 52` (11.5%)**（新 12 题 **0.0%**） | 同上 |
+| 新增 12 题（FAQ/多条件/口碑/回归） | 不支持 | **`12 / 12` (100.0%)** | `Q41–Q52` 完整记录 |
+| 纯检索耗时 P50 / P95 | `660.0 / 6502.3 ms` | **`653.5 / 1138.0 ms`** | pgvector HNSW + 增量同步 |
+| 端到端耗时 P50 / P95 | `3349.8 / 7916.0 ms` | `4504.7 / 14377.7 ms` | 多工具串行权衡详见复盘第 5 节 |
+
+### 2. 秒杀可靠性隔离压测与自动对账（Redis DB 15 + MySQL 8.4）
+
+| 压测轮次 | 并发 / 请求数 | 初始库存 | 受理吞吐 | 受理 P50 / P95 | 受理成功 / 业务拒绝 / HTTP 异常 | MySQL 落单 / 库存差额 / Pending |
+|---|---:|---:|---:|---|---|---|
+| Round 1（充足库存） | 10 / 50 | 50 | `166.67 req/s` | `10.98 / 113.94 ms` | `50 / 0 / 0` | `50 / 0 / 0` |
+| Round 2（超量争抢） | 30 / 150 | 100 | `505.05 req/s` | `18.09 / 34.17 ms` | `100 / 50 / 0` | `100 / 0 / 0` |
+| Round 3（2x 争抢） | 50 / 200 | 100 | **`877.19 req/s`** | **`12.49 / 22.98 ms`** | `100 / 100 / 0` | **`100 / 0 / 0`** |
+
+> 完整环境参数、S1–S9 隔离集成测试及原始 CSV 见 [秒杀压测与对账汇总报告](docs/eval/seckill-bench-summary.md) 与 [秒杀可靠性与死信重放手册](docs/seckill-reliability-runbook.md)。
+
+---
+
+## 文档与作品集导航
+
+| 文档 | 内容说明 |
+|---|---|
+| [AI 探店助手 PRD 与指标体系](docs/product/ai-assistant-prd.md) | 痛点诊断、用户旅程、RAG vs Tool 分层、防幻觉卡片规范、CTR 北极星指标与 Badcase 飞轮 |
+| [RAG/Agent 评测与 Badcase 迭代复盘](docs/eval/rag-agent-eval-review.md) | v1 基线问题归因、v1 vs v2 同条件对比、延迟/Token 诚实权衡与 P2 优化路径 |
+| [秒杀可靠性验证与并发对账汇总](docs/eval/seckill-bench-summary.md) | S1–S9 集成测试与 3 轮并发压测原始数据索引 |
+| [双轨求职简历要点与面试深挖手册](docs/career/resume-and-interview-guide.md) | AI 应用开发 & AI 产品实习双版本 STAR 话术与高频 QA |
+| [pgvector 架构边界与验证说明](docs/pgvector-handoff.md) | MySQL 业务库与 PostgreSQL 向量库连接池隔离、增量同步与降级机制 |
+| [秒杀可靠性与死信重放操作手册](docs/seckill-reliability-runbook.md) | 受理语义、故障分类、原子 DLQ Lua 与只读核对/原 ID 重放步骤 |
+
+---
+
 ## 技术栈
 
-| 层次 | 技术 | 说明 |
-|------|------|------|
-| 后端框架 | Spring Boot 4.1.1（JDK 17） | REST API |
-| 数据库 | MySQL 5.7+/8.0 + MyBatis-Plus 3.5.17 | 持久化存储 & ORM |
-| 缓存 | Redis 7.2.15 + Lettuce + Redisson 4.7.0 | 多级缓存 / 分布式锁 / GEO / BitMap / Stream |
-| AI | Spring AI 2.0.1 | 智能问答 / RAG / 会话记忆 / 工具调用 |
-| 前端 | Vue 3.5 + Vite 7 + Element Plus 2.14 + Pinia 3 + Vue Router 5 | SPA（nginx 静态部署 + 反向代理 8080） |
-| 工具库 | Hutool 5.8.47, Lombok | 通用工具 & 代码简化 |
-| 脚本 | Lua | 秒杀原子操作 & 分布式锁释放 |
+| 层次 | 技术选型 | 核心职责 |
+|---|---|---|
+| 后端框架 | Spring Boot 4.1.1（JDK 17） | REST API、SSE 流式问答、全局鉴权与限流 |
+| AI 引擎 | Spring AI 2.0.1（OpenAI 兼容协议） | `ChatClient` 流式对话、RAG、只读 Function Calling、`ToolContext` |
+| 向量与业务库 | PostgreSQL 17 + `pgvector` · MySQL 8 + MyBatis-Plus 3.5.17 | 知识库向量隔离存储（HNSW + 增量同步）与业务事务持久化 |
+| 缓存与消息 | Redis 7 + Lettuce + Redisson 4.7.0 + Lua | 多模式缓存、GEO、BitMap、会话记忆、秒杀 Stream 与原子 DLQ |
+| 前端 SPA | Vue 3.5 + Vite 7 + Element Plus 2.14 + Pinia 3 + Vue Router 5 | 玻璃拟态移动优先 SPA、SSE 卡片流渲染、`/ai/insights` 指标看板 |
+| 容器编排 | Docker Compose + Nginx | 前后端 + Redis + pgvector 一键启动与 SSE 无缓冲反代 |
 
-## 项目结构
+---
 
-```
-src/main/java/com/hmdp/
-├── HmDianPingApplication.java    # 启动类
-├── ai/                            # AI 探店助手（Spring AI 整合模块）
-│   ├── config/                    #   ChatClient / RAG 知识库配置
-│   ├── controller/                #   问答接口（流式/非流式）
-│   ├── dto/                       #   请求/响应对象
-│   ├── memory/                    #   Redis 会话记忆（Lua 原子合并）
-│   ├── service/                   #   对话编排（RAG + 工具调用）
-│   ├── tool/                      #   店铺/优惠券查询工具
-│   └── web/                       #   IP 限流拦截器
-├── config/                        # Spring 配置（Redis、MVC、MyBatis）
-├── controller/                    # 控制器层（10 个 Controller）
-│   ├── BlogController.java        #   笔记相关接口
-│   ├── BlogCommentsController.java
-│   ├── FollowController.java      #   关注/取关
-│   ├── MessageController.java     #   消息中心（评论/关注通知）
-│   ├── ShopController.java        #   商铺查询/新增/更新
-│   ├── ShopTypeController.java    #   商铺类型
-│   ├── UploadController.java      #   图片上传
-│   ├── UserController.java        #   用户登录/签到
-│   ├── VoucherController.java     #   优惠券管理
-│   └── VoucherOrderController.java #  秒杀下单
-├── dto/                           # 数据传输对象
-├── entity/                        # 实体类（User, Shop, Blog, Voucher, VoucherOrder...）
-├── mapper/                        # MyBatis Mapper 接口
-├── service/                       # 业务接口
-│   └── impl/                      # 业务实现
-└── utils/                         # 工具类（Redis ID 生成器、缓存工具、登录拦截器等）
+## 核心 API 概览（AI 闭环新增与升级）
 
-src/main/resources/
-├── application.yaml               # 主配置（端口、AI 模型、MyBatis）
-├── application-dev.yaml           # 开发环境（本机 MySQL/Redis，开箱即用）
-├── application-prod.yaml          # 生产环境（全环境变量注入）
-├── db/hmdp.sql                    # 数据库建库建表 + 初始数据
-├── db/migration_v2_db_optimize.sql # 数据库优化迁移脚本
-├── knowledge/店铺信息.md           # RAG 知识库文档
-├── prompts/system-prompt.st       # AI 系统提示词
-├── mapper/VoucherMapper.xml       # MyBatis XML 映射
-├── seckill.lua                    # 秒杀原子校验/扣减 Lua 脚本
-└── unlock.lua                     # 分布式锁释放 Lua 脚本
-```
+| 方法 | 路径 | 鉴权 | 说明 |
+|---|---|---|---|
+| `GET` | `/api/ai/chat/stream` | 需登录 | 标准 SSE（`text/event-stream`）：`status` / `delta` / `cards` / `done` / `error`，按 `u:<userId>:<cid>` 隔离会话记忆 |
+| `POST` | `/api/ai/feedback` | 需登录 | 提交 👍/👎 与归因标签（`信息不准`/`推荐不符`/`没查到券`/`响应太慢`/`其他`） |
+| `POST` | `/api/ai/card-click` | 需登录 | 上报推荐商铺/优惠券卡片点击转化，驱动 CTR 统计 |
+| `GET` | `/api/ai/insights/summary` | 需登录 | 平台脱敏聚合指标（调用量、工具命中率、CTR、好评率、TTFT/总耗时 P50/P95、归因分布） |
+| `GET` | `/api/ai/insights/badcases` | 需登录 | 查询自动脱敏手机号的点踩 Badcase 明细 |
+| `GET` | `/api/ai/insights/badcases/export` | 需登录 | 一键导出兼容 `rag-eval` 格式的 NDJSON/JSONL 文件 |
+| `GET` | `/api/ai/health` | 匿名 | AI 服务健康检查 |
 
-## 核心功能与 Redis 应用
+> 主业务接口（`/user`、`/shop`、`/blog`、`/blog-comments`、`/follow`、`/message`、`/voucher`、`/voucher-order`、`/upload`）保持完整兼容，数据库增量表结构见 [migration_v3_ai_telemetry.sql](src/main/resources/db/migration_v3_ai_telemetry.sql)。
 
-### 用户模块
-- 手机号验证码登录 / 注册（Session 管理）
-- Token 刷新拦截器（双拦截器设计）
-- 每日签到 + 签到统计（**Redis BitMap**）
-
-### 商铺模块
-- 商铺按类型查询（三种缓存方案对比：**逻辑过期 / 互斥锁 / 空值缓存**）
-- 附近商铺搜索（**Redis GEO**，按坐标 + 距离排序）
-- 商铺名称模糊搜索
-
-### 笔记模块
-- 发布笔记、查看详情、个人笔记列表
-- 点赞 / 取消点赞（**Redis ZSet** 维护 Top-N 点赞列表）
-- 关注流推送（**Redis Stream / List** 实现 Feed 流）
-- 笔记热榜、滚动分页
-
-### 优惠券模块
-- 普通优惠券领取
-- 秒杀优惠券抢购（**Redis 库存预减 + Lua 原子脚本**）
-- 异步下单（线程池处理，**Redisson 分布式锁**防超卖）
-- 全局唯一 ID 生成器（**Redis 自增**）
-
-### 关注模块
-- 关注 / 取关（**Redis Set** 存取关系）
-- 共同关注查询（**Redis Set 交集**）
-
-### 评论与消息模块
-- 笔记评论的发布 / 分页查询 / 删除（仅作者）
-- 消息中心：我的笔记收到的评论、关注我的人
-
-### AI 探店助手
-- 智能问答（OpenAI 协议兼容模型，支持流式 SSE 输出）
-- 多轮会话记忆（**Redis 持久化**，TTL 可配，可切换进程内存）
-- RAG 知识库增强（`knowledge/*.md` 支持内存检索＋文件/Redis 快照，以及独立 PostgreSQL＋pgvector）
-- [pgvector 启用、数据源隔离与测试说明](docs/pgvector-handoff.md)：业务数据和事务继续使用 MySQL
-- 业务工具调用（模型自动查询店铺 / 优惠券回答实时数据问题）
-
-## API 概览
-
-### 用户 `/user`
-| 方法 | 路径 | 说明 |
-|------|------|------|
-| POST | `/user/code` | 发送短信验证码 |
-| POST | `/user/login` | 验证码登录/注册 |
-| POST | `/user/logout` | 退出登录 |
-| GET | `/user/me` | 获取当前用户信息 |
-| GET | `/user/info/{id}` | 查询用户详情 |
-| GET | `/user/{id}` | 按 ID 查询用户 |
-| POST | `/user/info` | 修改个人资料 |
-| POST | `/user/sign` | 每日签到 |
-| GET | `/user/sign/count` | 签到天数统计 |
-
-### 商铺 `/shop`
-| 方法 | 路径 | 说明 |
-|------|------|------|
-| GET | `/shop/{id}` | 查询商铺详情（含缓存） |
-| POST | `/shop` | 新增商铺 |
-| PUT | `/shop` | 更新商铺（缓存同步） |
-| GET | `/shop/of/type` | 按类型筛选（支持 GEO 坐标 + 城市） |
-| GET | `/shop/of/name` | 按名称模糊搜索 |
-| GET | `/shop/cities` | 店铺数据覆盖的城市列表 |
-| GET | `/shop/map/list` | 地图模式全量店铺（含坐标） |
-
-### 笔记 `/blog`
-| 方法 | 路径 | 说明 |
-|------|------|------|
-| POST | `/blog` | 发布笔记 |
-| GET | `/blog/{id}` | 查询笔记详情 |
-| PUT | `/blog/like/{id}` | 点赞 / 取消点赞 |
-| GET | `/blog/hot` | 热门笔记列表 |
-| GET | `/blog/of/me` | 我的笔记 |
-| GET | `/blog/of/user` | 指定用户的笔记 |
-| GET | `/blog/of/follow` | 关注流（滚动分页） |
-| GET | `/blog/likes/{id}` | 笔记点赞 Top-N 列表 |
-| DELETE | `/blog/{id}` | 删除本人笔记 |
-
-### 评论 `/blog-comments`
-| 方法 | 路径 | 说明 |
-|------|------|------|
-| GET | `/blog-comments/{blogId}` | 分页查询笔记评论（含用户昵称/头像） |
-| POST | `/blog-comments/{blogId}` | 发布评论 / 回复 |
-| DELETE | `/blog-comments/{id}` | 删除本人评论 |
-
-### 消息 `/message`
-| 方法 | 路径 | 说明 |
-|------|------|------|
-| GET | `/message/comments` | 我的笔记收到的评论 |
-| GET | `/message/follows` | 关注我的人 |
-
-### 优惠券 `/voucher`、`/voucher-order`
-| 方法 | 路径 | 说明 |
-|------|------|------|
-| POST | `/voucher` | 新增普通优惠券 |
-| POST | `/voucher/seckill` | 新增秒杀优惠券 |
-| GET | `/voucher/list/{shopId}` | 查看商铺优惠券 |
-| POST | `/voucher-order/seckill/{id}` | 秒杀下单 |
-| GET | `/voucher-order/list` | 我的秒杀订单列表 |
-
-### AI 助手 `/api/ai`
-| 方法 | 路径 | 说明 |
-|------|------|------|
-| GET | `/api/ai/chat/stream` | 流式问答（需登录；按服务端 userId 隔离会话记忆，TTL 默认 1 天，纯文本流逐字渲染） |
-| GET | `/api/ai/health` | 健康检查（匿名放行） |
-
-### 关注 `/follow`
-| 方法 | 路径 | 说明 |
-|------|------|------|
-| PUT | `/follow/{id}/{isFollow}` | 关注 / 取关 |
-| GET | `/follow/or/not/{id}` | 是否已关注 |
-| GET | `/follow/common/{id}` | 共同关注列表 |
-
-### 文件 `/upload`
-| 方法 | 路径 | 说明 |
-|------|------|------|
-| POST | `/upload/blog` | 上传笔记图片 |
-| GET | `/upload/blog/delete` | 删除图片 |
-
-## 缓存策略
-
-项目中商铺查询实现了三种缓存方案，用于对比不同场景下的适用性：
-
-| 方案 | 优点 | 缺点 | 适用场景 |
-|------|------|------|------|
-| 空值缓存 | 实现简单，防止缓存穿透 | 额外内存占用 | 数据一致性要求不高 |
-| 互斥锁 | 保证数据一致，避免缓存击穿 | 性能较差，可能死锁 | 数据一致性要求高 |
-| 逻辑过期 | 性能最优 | 数据短期不一致 | 读多写少、高并发 |
+---
 
 ## 快速开始
 
-**环境要求**：JDK 17+ · MySQL 5.7+（建议 8.0）· Redis 6.0+
-
-**可选：启动本地 pgvector 环境**
+### 方式一：Docker Compose 一键全栈启动（推荐演示）
 
 ```bash
-docker compose -f docker-compose.pgvector.yml up -d
-```
-
-容器启动后使用 `localhost:5432/hmdp_vector`，账号 `hmdp`，默认本地密码
-`hmdp_dev_password`，可通过 `HMDP_PG_PASSWORD` 覆盖。该环境仅用于后续接入
-pgvector，不影响当前默认的 SimpleVectorStore 和业务 MySQL。完整实施边界和
-交付要求见 [docs/pgvector-handoff.md](docs/pgvector-handoff.md)。
-
-**1. 初始化数据库**（脚本已包含自动建库）
-
-```bash
+# 1. 初始化业务 MySQL 数据库（若尚未导入）
 mysql -u root -p < src/main/resources/db/hmdp.sql
+# 存量环境仅补齐 AI 埋点表：
+mysql -u root -p < src/main/resources/db/migration_v3_ai_telemetry.sql
+
+# 2. 复制环境变量模板并填入 MySQL 密码与 AI_API_KEY（未填 Key 亦可降级启动）
+cp .env.example .env
+
+# 3. 启动 Redis + pgvector + Backend + Frontend(Nginx)
+docker compose up --build -d
 ```
 
-**2. 修改配置**
+启动后浏览器访问 `http://localhost:8080`（AI 助手入口 `/ai`，指标看板 `/ai/insights`）。
 
-编辑 `src/main/resources/application.yaml`，调整数据库和 Redis 连接信息：
-
-```yaml
-spring:
-  datasource:
-    url: jdbc:mysql://localhost:3306/hmdp
-    username: root
-    password: your_password
-  redis:
-    host: 127.0.0.1
-    port: 6379
-```
-
-**3. 启动项目**
+### 方式二：本地源码开发与验证
 
 ```bash
+# 1. 启动本地 pgvector 容器（可选，或使用默认 simple/redis 快照）
+docker compose -f docker-compose.pgvector.yml up -d
+
+# 2. 启动后端（端口 8081，或用 scripts/start_backend_local.sh 监听 8083）
+export AI_API_KEY="sk-xxxx"
+export HMDP_RAG_STORE="pgvector"
 mvn spring-boot:run
+
+# 3. 启动前端开发服务
+cd frontend && npm install && npm run dev
 ```
 
-服务默认运行在 `http://localhost:8081`。
-
-> **macOS 端口冲突**：若本机 Homebrew nginx（或其他服务）已占用 8081，改用其他端口启动：
->
-> ```bash
-> mvn spring-boot:run -Dspring-boot.run.arguments=--server.port=8083
-> ```
-
-若本机同时运行其他项目并占用 8080/8081，推荐使用仓库内脚本隔离启动：
+### 自动化验证与复现命令
 
 ```bash
-# 终端 1：后端监听 8083
-scripts/start_backend_local.sh
+# 全量单元测试回归（无 Key 降级模式 + 隔离 Redis DB 15）
+mvn test -Dspring.ai.openai.api-key= -Dspring.data.redis.database=15
 
-# 终端 2：前端 Vite 监听 8082，并把 /api 代理到 8083
-scripts/start_frontend_local.sh
+# 秒杀可靠性隔离集成测试（S1–S9）
+mvn test -Dseckill.it=true -Dspring.ai.openai.api-key= -Dspring.data.redis.database=15 \
+  -Dtest=SeckillReliabilityIntegrationTest
+
+# RAG / Agent 真实模型评测（v1: 40题 / v2: 52题）
+HMDP_RAG_STORE=pgvector mvn test -Drag.eval=true -Drag.eval.dataset=v2 \
+  -Dspring.data.redis.database=15 -Dtest=RagLiveEvaluationTest
+
+# 前端生产构建
+cd frontend && npm run build
 ```
 
-浏览器访问 `http://localhost:8082`。本地端口与代理目标由
-`frontend/.env.local` 配置，开发环境 Redis 默认使用 DB 1，避免与其他项目共用
-DB 0 时发生 key 冲突。`.env.local` 不入库，新环境可复制
-`frontend/.env.local.example` 生成。
+---
 
-若需启用 AI 探店助手，先设置环境变量（DashScope / OpenAI 兼容服务的 Key）：
+## 致谢与演进说明
 
-```powershell
-setx AI_API_KEY "sk-xxxx"          :: Windows
-```
-
-```bash
-export AI_API_KEY="sk-xxxx"        # macOS / Linux
-```
-
-后端同时兼容通用变量名 `API_KEY`（优先读取 `AI_API_KEY`）；两者都未设置时才降级。
-
-未设置该变量时应用仍可正常启动（AI 模块自动降级，问答接口返回"未配置"提示，不影响其他功能）；设置后需重启终端/IDE 使环境变量生效。
-
-**4. 启动前端（可选）**
-
-前端为 Vue 3 SPA（源码在 `frontend/src`），构建产物输出到 `frontend/html/dist/app`，nginx 根路径直入 SPA（旧 MPA 页面保留在 dist 根目录，可随时回滚）：
-
-```powershell
-# Windows
-cd frontend
-npm install        # 首次需安装依赖
-npm run build      # 构建 SPA 到 html/dist/app
-.\nginx.exe -c conf\nginx.conf
-```
-
-```bash
-# macOS（Homebrew nginx，需指定 prefix，相对路径 html/dist 依赖它）
-cd frontend
-npm install
-npm run build
-nginx -p "$PWD/" -c conf/nginx.conf
-```
-
-浏览器访问 `http://localhost:8080`（nginx 将 `/api` 代理至后端 8081，`/api/ai` 保留前缀并关闭缓冲以支持流式输出）。
-
-> **macOS 端口共存**：若本机 Homebrew nginx 已占用 8080/8081（例如同时运行其他项目），hmdp 可改用 8082/8083 共存——后端按上文以 `--server.port=8083` 启动，前端 nginx 改用本地配置：
->
-> ```bash
-> nginx -p "$PWD/frontend/" -c conf/nginx.local.conf   # 监听 8082，/api 代理至 8083
-> ```
->
-> 此时浏览器访问 `http://localhost:8082`。（`nginx.local.conf` 由主配置调整端口生成，仅用于本机开发，不入库。）
-
-**5. 接口测试**
-
-导入 `hmdp.postman_collection.json`（如有）到 Postman，或直接在浏览器访问：
-
-```
-http://localhost:8081/shop/1
-```
+本项目的基础本地生活业务域（商铺、探店笔记、点赞关注、基础秒杀骨架）源自经典 Java 点评教学底座，并保留原有 `com.hmdp` 包结构与表前缀以保证兼容性；在此之上独立完成了 Spring Boot 4 / Spring AI 2 升级、Vue 3 SPA 全量重构、pgvector RAG 与多工具 Agent 闭环、标准 SSE 防幻觉卡片、`/ai/insights` 观测与 Badcase 回流、秒杀 Stream 可靠性改造及全量实测评测体系建设。
 
 ## 许可证
 
 MIT License
-
-## 更新日志
-
-### 2026-09
-- **macOS 开发环境支持**：补充 macOS 启动说明（Homebrew nginx 指定 prefix 启动），新增 `nginx.local.conf` 端口共存方案（本机 8080/8081 被占用时，hmdp 使用 8082/8083）
-
-### 2026-08
-- **L2 SPA 重构完成**：前端从旧 MPA 迁移至 Vue 3 SPA（Vite 构建 + nginx 部署），保留旧 MPA 页面支持回滚
-- **AI 探店助手增强**：集成 Spring AI + RAG 知识库 + Redis 会话记忆，支持流式 SSE 输出
-- **UI/UX 优化**：
-  - 首页瀑布流卡片支持图片原始比例自适应（与详情页一致）
-  - 博客详情页标题显示 + 长标题省略
-  - 店铺详情页卡片居中修复
-  - 全局设计系统（tokens.css）+ 玻璃拟态主题
-- **性能优化**：nginx gzip 压缩（主包 -62%）、图标按需注册（293 → 25 个）
-- **架构改进**：CSS 架构重构（页面级样式隔离）、组件化（EmptyState/LikeIcon）
