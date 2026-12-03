@@ -12,6 +12,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.codec.ServerSentEvent;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
@@ -24,7 +25,7 @@ import reactor.core.publisher.Flux;
 
 /**
  * ChatController + LoginInterceptor 独立 MockMvc 测试：
- * 验证流式问答要求登录（未登录 401 且不触发模型/记忆调用），健康检查匿名放行。
+ * 验证标准 SSE 流式问答要求登录（未登录 401 且不触发模型/记忆调用），健康检查匿名放行。
  */
 class ChatControllerTest {
 
@@ -53,22 +54,23 @@ class ChatControllerTest {
                         .param("conversationId", "session-12345678"))
                 .andExpect(status().isUnauthorized());
 
-        verify(assistantService, never()).chatStream(any());
+        verify(assistantService, never()).chatSseStream(any());
     }
 
     @Test
-    void chatStreamGet_已登录放行并调用问答服务() throws Exception {
+    void chatStreamGet_已登录放行并调用SSE问答服务() throws Exception {
         UserDTO user = new UserDTO();
         user.setId(88L);
         UserHolder.saveUser(user);
-        when(assistantService.chatStream(any())).thenReturn(Flux.just("推荐103茶餐厅"));
+        when(assistantService.chatSseStream(any())).thenReturn(Flux.just(
+                ServerSentEvent.<String>builder().event("delta").data("{\"text\":\"推荐103茶餐厅\"}").build()));
 
         mockMvc.perform(get("/api/ai/chat/stream")
                         .param("message", "杭州有什么好吃的")
                         .param("conversationId", "session-12345678"))
                 .andExpect(status().isOk());
 
-        verify(assistantService).chatStream(any());
+        verify(assistantService).chatSseStream(any());
     }
 
     @Test

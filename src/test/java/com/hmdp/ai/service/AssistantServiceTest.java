@@ -5,11 +5,14 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.util.List;
+import java.util.Map;
 import java.util.function.Consumer;
 
 import org.junit.jupiter.api.AfterEach;
@@ -18,7 +21,12 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.memory.ChatMemory;
+import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.chat.model.Generation;
+import org.springframework.http.codec.ServerSentEvent;
 
+import com.hmdp.ai.dto.AiCardVO;
 import com.hmdp.ai.dto.ChatRequest;
 import com.hmdp.dto.UserDTO;
 import com.hmdp.utils.UserHolder;
@@ -26,13 +34,13 @@ import com.hmdp.utils.UserHolder;
 import reactor.core.publisher.Flux;
 
 /**
- * AssistantService 单元测试：覆盖会话归属隔离、ID 生成/复用、格式校验、清理隔离与流式固定（不依赖模型与 Redis）
+ * AssistantService 单元测试：覆盖会话归属隔离、ID 生成/复用、格式校验、清理隔离、流式固定与 SSE 确定性卡片下发（不依赖模型与 Redis）
  */
 class AssistantServiceTest {
 
     private final ChatClient chatClient = mock(ChatClient.class);
     private final ChatMemory chatMemory = mock(ChatMemory.class);
-    private final AssistantService service = new AssistantService(chatClient, chatMemory);
+    private final AssistantService service = AssistantService.forTest(chatClient, chatMemory);
 
     @BeforeEach
     void setUp() {
@@ -146,7 +154,6 @@ class AssistantServiceTest {
 
         saveUser(303L);
         Flux<String> flux = service.chatStream(requestWithId("client-uuid-1234"));
-        // 清理 ThreadLocal 后再订阅，验证不会在异步流中依赖或丢失身份
         UserHolder.removeUser();
         assertEquals("ok", flux.blockFirst());
 
@@ -155,5 +162,44 @@ class AssistantServiceTest {
         ChatClient.AdvisorSpec advisorSpec = mock(ChatClient.AdvisorSpec.class);
         advisorCaptor.getValue().accept(advisorSpec);
         verify(advisorSpec).param(ChatMemory.CONVERSATION_ID, "u:303:client-uuid-1234");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void chatSseStream_按序下发status与delta与确定性cards与done事件() {
+        ChatClient.ChatClientRequestSpec requestSpec = mock(ChatClient.ChatClientRequestSpec.class);
+        ChatClient.StreamResponseSpec streamSpec = mock(ChatClient.StreamResponseSpec.class);
+        when(chatClient.prompt()).thenReturn(requestSpec);
+        when(requestSpec.advisors(any(Consumer.class))).thenReturn(requestSpec);
+        when(requestSpec.toolContext(anyMap())).thenAnswer(inv -> {
+            Map<String, Object> ctxMap = inv.getArgument(0);
+            AiTurnContext turnCtx = (AiTurnContext) ctxMap.get(AiTurnContext.CONTEXT_KEY);
+            // 模拟工具执行期间写入真实店铺卡片与状态事件
+            turnCtx.recordToolCall("searchShops", "正在按条件筛选：杭州 · 美食...");
+            turnCtx.addShopCard(new AiCardVO.ShopCard(
+                    1L, "103茶餐厅", "杭州", "美食", "大关", "金华路29号", 80, 4.5, 4215, 3035, "", "10:00-22:00"));
+            return requestSpec;
+        });
+        when(requestSpec.user("你好")).thenReturn(requestSpec);
+        when(requestSpec.stream()).thenReturn(streamSpec);
+        ChatResponse chunk = new ChatResponse(List.of(new Generation(new AssistantMessage("推荐103茶餐厅"))));
+        when(streamSpec.chatResponse()).thenReturn(Flux.just(chunk));
+
+        saveUser(404L);
+        List<ServerSentEvent<String>> events = service.chatSseStream(requestWithId("sse-conv-12345")).collectList().block();
+        UserHolder.removeUser();
+
+        assertTrue(events != null && events.size() >= 4);
+        List<String> eventNames = events.stream().map(ServerSentEvent::event).toList();
+        assertEquals("status", eventNames.get(0));
+        assertTrue(eventNames.contains("delta"));
+        assertTrue(eventNames.contains("cards"));
+        assertEquals("done", eventNames.get(eventNames.size() - 1));
+
+        String cardsJson = events.stream().filter(e -> "cards".equals(e.event())).findFirst().orElseThrow().data();
+        assertTrue(cardsJson != null && cardsJson.contains("103茶餐厅"));
+
+        String doneJson = events.get(events.size() - 1).data();
+        assertTrue(doneJson != null && doneJson.contains("searchShops") && doneJson.contains("messageId"));
     }
 }

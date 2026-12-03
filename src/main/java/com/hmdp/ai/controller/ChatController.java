@@ -2,6 +2,9 @@ package com.hmdp.ai.controller;
 
 import java.util.Map;
 
+import org.springframework.http.MediaType;
+import org.springframework.http.codec.ServerSentEvent;
+import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -9,20 +12,18 @@ import org.springframework.web.bind.annotation.RestController;
 
 import com.hmdp.ai.dto.ChatRequest;
 import com.hmdp.ai.service.AssistantService;
-import com.hmdp.dto.Result;
 import com.hmdp.annotation.Anonymous;
+import com.hmdp.dto.Result;
 
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 import reactor.core.publisher.Flux;
 
-import org.springframework.validation.annotation.Validated;
-
 /**
  * 智能问答接口
  *
  * <pre>
- *  GET  /api/ai/chat/stream     流式问答（需登录；text/html 纯文本流，前端 fetch + ReadableStream 逐字渲染）
+ *  GET  /api/ai/chat/stream     标准 SSE 事件流问答（需登录；event: status / delta / cards / done / error）
  *  GET  /api/ai/health          健康检查（匿名放行）
  * </pre>
  */
@@ -38,10 +39,10 @@ public class ChatController {
     }
 
     /**
-     * 流式问答（纯文本流）：前端逐字渲染，conversationId 由前端生成并带回以维持会话记忆
+     * 标准 SSE 事件流问答：支持工具调用状态、逐字文本增量、服务端防幻觉推荐卡片与埋点元数据
      */
-    @GetMapping(value = "/chat/stream", produces = "text/html;charset=utf-8")
-    public Flux<String> chatStreamGet(
+    @GetMapping(value = "/chat/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public Flux<ServerSentEvent<String>> chatStreamGet(
             @RequestParam("message") @NotBlank(message = "提问内容不能为空")
             @Size(max = 2000, message = "提问内容过长（最多2000字）") String message,
             @RequestParam(value = "conversationId", required = false)
@@ -49,7 +50,7 @@ public class ChatController {
         ChatRequest request = new ChatRequest();
         request.setMessage(message);
         request.setConversationId(conversationId);
-        return assistantService.chatStream(request);
+        return assistantService.chatSseStream(request);
     }
 
     /**
