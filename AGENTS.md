@@ -1,14 +1,14 @@
 # hmdp — Agent 导航文件
 
-> 黑马点评：餐饮商铺评价平台。Spring Boot 4.1.1 + Vue 3.5.41 SPA 全栈。
+> 探味 AI（LocalMate）：本地生活服务与 AI 探店平台（底层保留 `com.hmdp` 包名与表前缀）。Spring Boot 4.1.1 + Spring AI 2.0.1 + Vue 3.5.41 SPA 全栈。
 
 ## 1. 项目概述
 
-本地生活服务点评平台（商铺评价 + 笔记分享 + 优惠券秒杀 + AI 探店助手）。
+本地生活服务点评与 AI 探店平台（商铺评价 + 笔记分享 + 优惠券秒杀 + AI 探店 Agent 闭环与指标看板）。
 
-- **后端**：`src/main/java/com/hmdp/` — Spring Boot 4.1.1 + MyBatis-Plus 3.5.17 + Redis 7.2.15 + Spring AI 2.0.1
+- **后端**：`src/main/java/com/hmdp/` — Spring Boot 4.1.1 + MyBatis-Plus 3.5.17 + Redis 7.4/Redisson 4.7.0 + PostgreSQL/pgvector + Spring AI 2.0.1
 - **前端**：`frontend/src/` — Vue 3.5.41 + Vite 7.3.6 + Element Plus 2.14.4 + Pinia 3.0.4 + Vue Router 5.2.0
-- **测试**：`src/test/java/com/hmdp/`
+- **测试**：`src/test/java/com/hmdp/`（含 40/52 题 RAG/Agent 评测集与秒杀隔离集成测试）
 - **配置**：`src/main/resources/`
 
 ## 2. 快速命令
@@ -164,8 +164,10 @@ cacheClient.queryWithLogicalExpiration("cache:shop:" + id, Shop.class, () -> get
 | 生产环境配置 | `src/main/resources/application-prod.yaml` |
 | 数据库脚本 | `src/main/resources/db/hmdp.sql` |
 | 数据库优化迁移 | `src/main/resources/db/migration_v2_db_optimize.sql` |
-| RAG 知识库 | `src/main/resources/knowledge/店铺信息.md` |
+| AI 埋点表迁移 | `src/main/resources/db/migration_v3_ai_telemetry.sql` |
+| RAG 知识库 | `src/main/resources/knowledge/`（`店铺信息.md` / `平台规则与秒杀FAQ.md` / `商圈探店指南.md`） |
 | AI 系统提示词 | `src/main/resources/prompts/system-prompt.st` |
+| AI 产品与评测文档 | `docs/product/ai-assistant-prd.md` · `docs/eval/rag-agent-eval-review.md` · `docs/eval/seckill-bench-summary.md` |
 | 秒杀 Lua | `src/main/resources/seckill.lua` |
 | 分布式锁 Lua | `src/main/resources/unlock.lua` |
 | MyBatis XML | `src/main/resources/mapper/VoucherMapper.xml` |

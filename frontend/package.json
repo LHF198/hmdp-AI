@@ -3,7 +3,7 @@
   "version": "2.0.0",
   "private": true,
   "type": "module",
-  "description": "黑马点评前端（L2：Vue 3 SPA 渐进式重构，阶段0工程骨架 + 阶段1登录/消息页）",
+  "description": "探味 AI（LocalMate）前端 SPA（Vue 3.5 + Vite 7 + Element Plus + Pinia + Vue Router）",
   "scripts": {
     "dev": "vite",
     "build": "vite build && node scripts/postbuild.mjs",
