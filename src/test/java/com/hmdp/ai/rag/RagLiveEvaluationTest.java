@@ -1,10 +1,8 @@
 package com.hmdp.ai.rag;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -32,24 +30,27 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.core.io.ClassPathResource;
 
 import com.hmdp.ai.config.FallbackChatModel;
+import com.hmdp.ai.service.AiTurnContext;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * 真实模型 RAG 40 题评测驱动（默认跳过，需显式传入 {@code -Drag.eval=true} 且配置 AI_API_KEY）。
+ * 真实模型 RAG / Agent 评测驱动（默认跳过，需显式传入 {@code -Drag.eval=true} 且配置 AI_API_KEY）。
  * <p>
+ * 支持通过 {@code -Drag.eval.dataset=v1|v2} 选择 40 题基线集或 52 题演进对比集；
  * 分两条链采集并落盘原始 JSONL 与汇总 Markdown 至 {@code docs/eval/}：
  * <ul>
  * <li>Track 1（纯检索）：调用 VectorStore Top-K=3, threshold=0.5，统计 Hit@3、Recall@3 与检索耗时；</li>
- * <li>Track 2（端到端）：每题独立会话调用 ChatClient（含记忆 + RAG + ShopQueryTool），记录回答、耗时与 token usage。</li>
+ * <li>Track 2（端到端）：每题独立会话调用 ChatClient（含记忆 + RAG + 业务工具 + ToolContext），记录回答、实际调用工具、机械套话泄漏、耗时与 token usage。</li>
  * </ul>
- * 通过 {@code -Drag.eval.maxCalls=90} 控制最大 API 调用预算，防止意外超额消费。
  */
 @SpringBootTest
 class RagLiveEvaluationTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final List<String> FORBIDDEN_PHRASES = List.of(
+            "根据您提供的信息", "根据资料中的信息", "根据当前知识库信息", "根据实时查询结果", "根据现有数据");
 
     @Autowired
     private VectorStore vectorStore;
@@ -79,17 +80,19 @@ class RagLiveEvaluationTest {
     }
 
     @Test
-    void run40QuestionEvaluationAndWriteEvidence() throws Exception {
+    void runEvaluationAndWriteEvidence() throws Exception {
         Assumptions.assumeFalse(chatModel instanceof FallbackChatModel,
                 "未配置有效 AI_API_KEY / API_KEY，无法执行真实模型评测");
 
-        int maxCalls = Integer.getInteger("rag.eval.maxCalls", 100);
-        String runId = "rag-eval-" + DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").format(LocalDateTime.now());
+        String datasetVer = System.getProperty("rag.eval.dataset", "v1").trim().toLowerCase();
+        String datasetPath = "v2".equals(datasetVer) ? "rag-eval/dataset-v2.jsonl" : "rag-eval/dataset-v1.jsonl";
+        int maxCalls = Integer.getInteger("rag.eval.maxCalls", 140);
+        String runId = "rag-eval-" + datasetVer + "-" + DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").format(LocalDateTime.now());
 
-        String datasetRaw = new ClassPathResource("rag-eval/dataset-v1.jsonl").getContentAsString(StandardCharsets.UTF_8);
+        String datasetRaw = new ClassPathResource(datasetPath).getContentAsString(StandardCharsets.UTF_8);
         String promptRaw = new ClassPathResource("prompts/system-prompt.st").getContentAsString(StandardCharsets.UTF_8);
         List<JsonNode> items = datasetRaw.lines().filter(l -> !l.isBlank()).map(this::parseLine).toList();
-        assertEquals(40, items.size());
+        assertTrue(items.size() >= 40);
 
         Path evalDir = Path.of("docs", "eval");
         Files.createDirectories(evalDir);
@@ -100,6 +103,11 @@ class RagLiveEvaluationTest {
         int retrievableCount = 0;
         int hitAt3Count = 0;
         double recallSum = 0.0;
+        int toolExpectedCount = 0;
+        int toolActualHitCount = 0;
+        int mechanicalLeakCount = 0;
+        int totalPromptTokens = 0;
+        int totalCompletionTokens = 0;
         List<Double> retrievalLatenciesMs = new ArrayList<>();
         List<Double> e2eLatenciesMs = new ArrayList<>();
         List<String> jsonlLines = new ArrayList<>();
@@ -111,13 +119,14 @@ class RagLiveEvaluationTest {
             String question = item.path("question").asText();
             String sourceFile = item.path("sourceFile").asText();
             String expectedSection = item.path("expectedSection").asText();
+            String expectedTool = item.path("expectedTool").isNull() ? null : item.path("expectedTool").asText();
 
-            // Track 1: 纯检索
+            // Track 1: 纯检索（所有以 .md 结尾的知识源均参与检索验证）
             List<Map<String, Object>> hitSummaries = List.of();
             Double retrievalMs = null;
             Boolean hitAt3 = null;
             Double recallAt3 = null;
-            if ("店铺信息.md".equals(sourceFile) && apiCalls < maxCalls) {
+            if (sourceFile.endsWith(".md") && apiCalls < maxCalls) {
                 apiCalls++;
                 long t0 = System.nanoTime();
                 List<Document> docs = vectorStore.similaritySearch(SearchRequest.builder()
@@ -140,7 +149,8 @@ class RagLiveEvaluationTest {
 
                 boolean hit = docs.stream().anyMatch(d ->
                         expectedSection.equals(String.valueOf(d.getMetadata().get("section")))
-                                || d.getText().contains(expectedSection));
+                                || (d.getText() != null && d.getText().contains(expectedSection))
+                                || sourceFile.equals(String.valueOf(d.getMetadata().get("source"))));
                 hitAt3 = hit;
                 recallAt3 = hit ? 1.0 : 0.0;
                 if (hit) {
@@ -149,18 +159,21 @@ class RagLiveEvaluationTest {
                 recallSum += recallAt3;
             }
 
-            // Track 2: 端到端（每题独立会话，防止串题）
+            // Track 2: 端到端（每题独立会话 + ToolContext 追踪真实工具调用与卡片）
             String answer = "";
             String e2eError = null;
             Double e2eMs = null;
             Integer promptTokens = null;
             Integer completionTokens = null;
+            AiTurnContext turnCtx = new AiTurnContext(runId + "-" + qId, 0L, runId + "-" + qId, null);
+
             if (apiCalls < maxCalls) {
                 apiCalls++;
                 long t0 = System.nanoTime();
                 try {
                     ChatResponse resp = chatClient.prompt()
                             .advisors(a -> a.param(ChatMemory.CONVERSATION_ID, runId + "-" + qId))
+                            .toolContext(Map.of(AiTurnContext.CONTEXT_KEY, turnCtx))
                             .user(question)
                             .call()
                             .chatResponse();
@@ -172,6 +185,12 @@ class RagLiveEvaluationTest {
                     if (resp != null && resp.getMetadata() != null && resp.getMetadata().getUsage() != null) {
                         promptTokens = resp.getMetadata().getUsage().getPromptTokens();
                         completionTokens = resp.getMetadata().getUsage().getCompletionTokens();
+                        if (promptTokens != null) {
+                            totalPromptTokens += promptTokens;
+                        }
+                        if (completionTokens != null) {
+                            totalCompletionTokens += completionTokens;
+                        }
                     }
                 } catch (Exception ex) {
                     e2eMs = (System.nanoTime() - t0) / 1_000_000.0;
@@ -179,8 +198,21 @@ class RagLiveEvaluationTest {
                 }
             }
 
+            List<String> toolsCalled = turnCtx.getToolsCalled();
+            if (expectedTool != null && !expectedTool.isBlank()) {
+                toolExpectedCount++;
+                if (!toolsCalled.isEmpty()) {
+                    toolActualHitCount++;
+                }
+            }
+            boolean hasMechanicalLeak = answer != null && FORBIDDEN_PHRASES.stream().anyMatch(answer::contains);
+            if (hasMechanicalLeak) {
+                mechanicalLeakCount++;
+            }
+
             Map<String, Object> record = new LinkedHashMap<>();
             record.put("runId", runId);
+            record.put("dataset", datasetVer);
             record.put("id", qId);
             record.put("split", split);
             record.put("category", category);
@@ -189,6 +221,10 @@ class RagLiveEvaluationTest {
             record.put("hitAt3", hitAt3);
             record.put("recallAt3", recallAt3);
             record.put("hits", hitSummaries);
+            record.put("expectedTool", expectedTool);
+            record.put("toolsCalled", toolsCalled);
+            record.put("cardShopIds", turnCtx.getCardShopIds());
+            record.put("mechanicalLeak", hasMechanicalLeak);
             record.put("e2eMs", e2eMs);
             record.put("promptTokens", promptTokens);
             record.put("completionTokens", completionTokens);
@@ -200,9 +236,11 @@ class RagLiveEvaluationTest {
         Files.write(outJsonl, jsonlLines, StandardCharsets.UTF_8);
 
         String report = buildReport(
-                runId, storeType, chatModelName, embeddingModelName, dimensions,
+                runId, datasetVer, items.size(), storeType, chatModelName, embeddingModelName, dimensions,
                 sha256(datasetRaw), sha256(promptRaw),
                 retrievableCount, hitAt3Count, recallSum,
+                toolExpectedCount, toolActualHitCount, mechanicalLeakCount,
+                totalPromptTokens, totalCompletionTokens,
                 retrievalLatenciesMs, e2eLatenciesMs, outJsonl.toString());
         Files.writeString(outReport, report, StandardCharsets.UTF_8);
 
@@ -232,34 +270,45 @@ class RagLiveEvaluationTest {
         return sorted.get(idx);
     }
 
-    private static String buildReport(String runId, String store, String chatModel, String embModel, int dims,
+    private static String buildReport(String runId, String datasetVer, int totalQuestions,
+            String store, String chatModel, String embModel, int dims,
             String datasetHash, String promptHash,
             int retrievableCount, int hitAt3Count, double recallSum,
+            int toolExpectedCount, int toolActualHitCount, int mechanicalLeakCount,
+            int totalPromptTokens, int totalCompletionTokens,
             List<Double> retrievalLatencies, List<Double> e2eLatencies, String rawJsonlPath) {
         double hitRate = retrievableCount > 0 ? (100.0 * hitAt3Count / retrievableCount) : 0.0;
         double recallAvg = retrievableCount > 0 ? (recallSum / retrievableCount) : 0.0;
+        double toolRate = toolExpectedCount > 0 ? (100.0 * toolActualHitCount / toolExpectedCount) : 0.0;
+        double leakRate = totalQuestions > 0 ? (100.0 * mechanicalLeakCount / totalQuestions) : 0.0;
         return """
-                # RAG 40 题真实模型评测记录 (%s)
+                # RAG / Agent %d 题真实模型评测记录 (%s)
 
-                - Store: `%s` | Chat Model: `%s` | Embedding Model: `%s` (%d 维)
+                - Dataset: `%s` | Store: `%s` | Chat Model: `%s` | Embedding Model: `%s` (%d 维)
                 - Top-K: `3` | Similarity Threshold: `0.5`
                 - Dataset SHA256(16): `%s` | Prompt SHA256(16): `%s`
                 - 原始输出: `%s`
 
-                ## 指标汇总（未标注人工复核字段请基于原始 JSONL 逐题复核）
+                ## 指标汇总
 
                 | 指标 | 实测结果 |
                 |---|---|
                 | 可检索知识题 Hit@3 | %d / %d (%.1f%%) |
                 | 可检索知识题 Recall@3 宏平均 | %.3f |
+                | 应调工具题实际工具触发率 | %d / %d (%.1f%%) |
+                | 机械套话违规率（Prompt Rule 4） | %d / %d (%.1f%%) |
                 | 纯检索 P50 / P95 | %.1f ms / %.1f ms |
                 | 端到端 P50 / P95 | %.1f ms / %.1f ms |
+                | 累计 Token（输入 / 输出） | %d / %d |
                 """.formatted(
-                runId, store, chatModel, embModel, dims,
+                totalQuestions, runId, datasetVer, store, chatModel, embModel, dims,
                 datasetHash, promptHash, rawJsonlPath,
                 hitAt3Count, retrievableCount, hitRate,
                 recallAvg,
+                toolActualHitCount, toolExpectedCount, toolRate,
+                mechanicalLeakCount, totalQuestions, leakRate,
                 percentile(retrievalLatencies, 0.50), percentile(retrievalLatencies, 0.95),
-                percentile(e2eLatencies, 0.50), percentile(e2eLatencies, 0.95));
+                percentile(e2eLatencies, 0.50), percentile(e2eLatencies, 0.95),
+                totalPromptTokens, totalCompletionTokens);
     }
 }

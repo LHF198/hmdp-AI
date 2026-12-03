@@ -97,4 +97,49 @@ class RagEvaluationDatasetTest {
         assertEquals(10, splitCount.getOrDefault("holdout", 0));
         assertEquals(4, holdoutCategories.size(), "留出集必须覆盖全部 4 类题型");
     }
+
+    @Test
+    void datasetV2_52题结构与三份知识文档切片对齐校验() throws IOException {
+        ClassPathResource resource = new ClassPathResource("rag-eval/dataset-v2.jsonl");
+        assertTrue(resource.exists(), "dataset-v2.jsonl 必须存在");
+        List<String> lines = resource.getContentAsString(StandardCharsets.UTF_8)
+                .lines()
+                .filter(l -> !l.isBlank())
+                .toList();
+        assertEquals(52, lines.size(), "dataset-v2 必须包含 52 题");
+
+        Map<String, Set<String>> validSectionsByFile = new HashMap<>();
+        for (String file : List.of("店铺信息.md", "平台规则与秒杀FAQ.md", "商圈探店指南.md")) {
+            String content = new ClassPathResource("knowledge/" + file).getContentAsString(StandardCharsets.UTF_8);
+            List<Document> chunks = KnowledgeDocumentChunks.from(
+                    List.of(new Document(file, content, Map.of("source", file))),
+                    "text-embedding-v4");
+            Set<String> sections = new HashSet<>();
+            for (Document chunk : chunks) {
+                sections.add(String.valueOf(chunk.getMetadata().get("section")));
+            }
+            validSectionsByFile.put(file, sections);
+        }
+
+        Set<String> ids = new HashSet<>();
+        Map<String, Integer> categoryCount = new HashMap<>();
+        for (String line : lines) {
+            JsonNode node = MAPPER.readTree(line);
+            String id = node.path("id").asText();
+            assertTrue(ids.add(id), "dataset-v2 题目 ID 重复: " + id);
+            assertFalse(node.path("question").asText().isBlank());
+            assertTrue(node.path("expectedPoints").isArray() && node.path("expectedPoints").size() > 0);
+            categoryCount.merge(node.path("category").asText(), 1, Integer::sum);
+
+            String sourceFile = node.path("sourceFile").asText();
+            if (validSectionsByFile.containsKey(sourceFile)) {
+                String expectedSection = node.path("expectedSection").asText();
+                assertTrue(validSectionsByFile.get(sourceFile).contains(expectedSection),
+                        "题目 " + id + " 未对齐切片: " + sourceFile + " -> " + expectedSection);
+            }
+        }
+        assertEquals(4, categoryCount.getOrDefault("unstructured_rag", 0));
+        assertEquals(4, categoryCount.getOrDefault("multi_tool_agent", 0));
+        assertEquals(4, categoryCount.getOrDefault("badcase_regression", 0));
+    }
 }
