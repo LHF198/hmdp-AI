@@ -11,7 +11,9 @@ import {
   CaretTop,
   ChatDotRound,
   Close,
+  DataAnalysis,
   Delete,
+  Download,
   Edit,
   HomeFilled,
   InfoFilled,
@@ -21,6 +23,7 @@ import {
   Plus,
   Promotion,
   Pointer,
+  RefreshRight,
   Search,
   Service,
   SwitchButton,
@@ -52,6 +55,7 @@ import './styles/blog-edit-spa.css' // 发笔记
 import './styles/shop-detail-spa.css' // 店铺详情
 import './styles/blog-detail-spa.css' // 笔记详情
 import './styles/ai-assistant-spa.css' // AI 探店助手（.ai-page-root）
+import './styles/ai-insights-spa.css' // AI 指标与 Badcase 看板（.ai-insights-page）
 
 const app = createApp(App)
 
@@ -70,7 +74,9 @@ const icons = {
   CaretTop,
   ChatDotRound,
   Close,
+  DataAnalysis,
   Delete,
+  Download,
   Edit,
   HomeFilled,
   InfoFilled,
@@ -80,6 +86,7 @@ const icons = {
   Plus,
   Promotion,
   Pointer,
+  RefreshRight,
   Search,
   Service,
   SwitchButton,

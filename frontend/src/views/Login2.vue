@@ -29,7 +29,7 @@
         </el-checkbox>
         <transition name="agree-slide">
           <div v-if="showAgreement" class="agree-detail">
-            <a href="javascript:void(0)">《黑马点评用户服务协议》</a>、
+            <a href="javascript:void(0)">《探味 AI 用户服务协议》</a>、
             <a href="javascript:void(0)">《隐私政策》</a>
             <span class="agree-text">等，接受免除或者限制责任、诉讼管辖约定等粗体标示条款</span>
           </div>

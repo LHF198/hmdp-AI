@@ -16,6 +16,7 @@ const routes = [
   { path: '/user/:id', name: 'other-info', component: () => import('@/views/OtherInfo.vue'), meta: { title: '个人主页' } },
   { path: '/map', name: 'map', component: () => import('@/views/Map.vue'), meta: { title: '地图' } },
   { path: '/ai', name: 'aiassistant', component: () => import('@/views/AiAssistant.vue'), meta: { title: 'AI 探店助手' } },
+  { path: '/ai/insights', name: 'ai-insights', component: () => import('@/views/AiInsights.vue'), meta: { title: 'AI 指标与 Badcase 看板' } },
   // 兜底：未知路径回首页
   { path: '/:pathMatch(.*)*', redirect: '/' },
 ]
@@ -31,7 +32,7 @@ const router = createRouter({
 
 // 页面标题守卫
 router.afterEach((to) => {
-  document.title = (to.meta.title ? to.meta.title + ' - ' : '') + '黑马点评'
+  document.title = (to.meta.title ? to.meta.title + ' - ' : '') + '探味 AI'
 })
 
 export default router

@@ -560,3 +560,346 @@
   color: var(--brand);
   background: var(--brand-weak);
 }
+
+/* ---------- SSE 状态、防幻觉商铺卡片、来源引用与反馈闭环 ---------- */
+.ai-page-root .ai-message-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  max-width: 82%;
+  min-width: 0;
+}
+
+.ai-page-root .ai-message-row.ai-right .ai-message-stack {
+  align-items: flex-end;
+}
+
+.ai-page-root .ai-message-stack .ai-message-bubble {
+  max-width: 100%;
+}
+
+.ai-page-root .ai-status-loading {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 2px 0;
+}
+
+.ai-page-root .ai-status-text {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.ai-page-root .ai-stream-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 3px 10px;
+  margin-bottom: var(--space-3);
+  border-radius: var(--radius-pill);
+  background: var(--brand-weak);
+  color: var(--brand-strong);
+  font-size: 11px;
+}
+
+.ai-page-root .ai-grounding-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--divider);
+}
+
+.ai-page-root .ai-source-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.ai-page-root .ai-source-tool {
+  background: var(--brand-weak);
+  color: var(--brand-strong);
+}
+
+.ai-page-root .ai-source-rag {
+  background: var(--surface-inset);
+  color: var(--text-weak);
+}
+
+.ai-page-root .ai-latency-tag {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-left: auto;
+}
+
+.ai-page-root .ai-msg-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+.ai-page-root .ai-fb-btn {
+  border: 1px solid var(--border-2);
+  background: var(--surface-2);
+  color: var(--text-muted);
+  border-radius: var(--radius-pill);
+  padding: 2px 9px;
+  font-size: 11px;
+  cursor: pointer;
+  transition: color var(--dur-base) var(--ease), background var(--dur-base) var(--ease),
+    border-color var(--dur-base) var(--ease);
+}
+
+.ai-page-root .ai-fb-btn:hover {
+  color: var(--text-strong);
+  background: var(--surface-3);
+}
+
+.ai-page-root .ai-fb-btn.is-active-up {
+  color: var(--success);
+  border-color: var(--success);
+  background: var(--surface-3);
+}
+
+.ai-page-root .ai-fb-btn.is-active-down {
+  color: var(--danger);
+  border-color: var(--danger);
+  background: var(--surface-3);
+}
+
+.ai-page-root .ai-feedback-panel {
+  margin-top: var(--space-3);
+  padding: var(--space-4);
+  border-radius: var(--radius-md);
+  background: var(--surface-3);
+  border: 1px solid var(--border-1);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.ai-page-root .ai-feedback-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+.ai-page-root .ai-feedback-reasons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.ai-page-root .ai-reason-chip {
+  border: 1px solid var(--border-1);
+  background: var(--surface-1);
+  color: var(--text-weak);
+  border-radius: var(--radius-pill);
+  padding: 3px 10px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.ai-page-root .ai-reason-chip.is-selected {
+  border-color: var(--brand);
+  background: var(--brand-weak);
+  color: var(--brand-strong);
+  font-weight: 600;
+}
+
+.ai-page-root .ai-feedback-submit-row {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.ai-page-root .ai-feedback-input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--border-1);
+  border-radius: var(--radius-sm);
+  padding: 6px 10px;
+  font-size: 12px;
+  background: var(--ai-input-bg);
+  color: var(--text-strong);
+}
+
+.ai-page-root .ai-feedback-submit {
+  border: none;
+  border-radius: var(--radius-pill);
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--brand);
+  color: var(--brand-on);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.ai-page-root .ai-feedback-submit:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* 确定性商铺 & 优惠券直达卡片 */
+.ai-page-root .ai-cards-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border-radius: var(--radius-md);
+  background: var(--surface-3);
+  border: 1px solid var(--brand-border);
+  box-shadow: var(--shadow-1);
+}
+
+.ai-page-root .ai-cards-caption {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--brand-strong);
+}
+
+.ai-page-root .ai-shop-card-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.ai-page-root .ai-shop-card {
+  width: 100%;
+  display: flex;
+  gap: var(--space-4);
+  align-items: center;
+  padding: var(--space-3);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-1);
+  background: var(--ai-input-bg);
+  text-align: left;
+  cursor: pointer;
+  transition: transform var(--dur-fast) var(--ease), box-shadow var(--dur-base) var(--ease),
+    border-color var(--dur-base) var(--ease);
+}
+
+.ai-page-root .ai-shop-card:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-2);
+  border-color: var(--brand-border);
+}
+
+.ai-page-root .ai-shop-thumb {
+  width: 54px;
+  height: 54px;
+  border-radius: var(--radius-sm);
+  object-fit: cover;
+  flex-shrink: 0;
+  background: var(--surface-inset);
+}
+
+.ai-page-root .ai-shop-thumb-fallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  font-size: 16px;
+  color: var(--brand-strong);
+  background: var(--brand-weak);
+}
+
+.ai-page-root .ai-shop-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.ai-page-root .ai-shop-name-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.ai-page-root .ai-shop-name {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-page-root .ai-shop-score {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--brand-strong);
+  flex-shrink: 0;
+}
+
+.ai-page-root .ai-shop-sub {
+  font-size: 11px;
+  color: var(--text-weak);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.ai-page-root .ai-shop-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: 11px;
+}
+
+.ai-page-root .ai-shop-hours {
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-page-root .ai-shop-cta {
+  color: var(--brand-strong);
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.ai-page-root .ai-voucher-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.ai-page-root .ai-voucher-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 5px 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--brand-border);
+  background: var(--brand-weak);
+  color: var(--text-strong);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.ai-page-root .ai-voucher-tag {
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--brand);
+  color: var(--brand-on);
+  font-weight: 600;
+}
+
+.ai-page-root .ai-voucher-price {
+  color: var(--brand-strong);
+  font-weight: 700;
+}
