@@ -40,15 +40,15 @@ flowchart LR
 
 ### 1. RAG / Agent 真实模型评测对比（`pgvector` + `qwen-flash` + `text-embedding-v4`）
 
-| 指标 | v1 基线（40 题 / 4 片段） | v2 演进（52 题 / 13 片段） | 原始证据 |
-|---|---:|---:|---|
-| 可检索知识题 Hit@3 | `15 / 15` (100.0%) | **`21 / 21` (100.0%)** | [v1 报告](docs/eval/rag-eval-20261203-202938-report.md) · [v2 报告](docs/eval/rag-eval-v2-20261203-204526-report.md) |
-| 可检索知识题 Recall@3 宏平均 | `1.000` | **`1.000`** | [v1 JSONL](docs/eval/rag-eval-20261203-202938.jsonl) · [v2 JSONL](docs/eval/rag-eval-v2-20261203-204526.jsonl) |
-| 应调工具题实际触发率 | 未埋点 | **`26 / 27` (96.3%)** | [评测与 Badcase 复盘](docs/eval/rag-agent-eval-review.md) |
-| 机械套话违规率（Prompt Rule 4） | `7 / 40` (17.5%) | **`6 / 52` (11.5%)**（新 12 题 **0.0%**） | 同上 |
-| 新增 12 题（FAQ/多条件/口碑/回归） | 不支持 | **`12 / 12` (100.0%)** | `Q41–Q52` 完整记录 |
-| 纯检索耗时 P50 / P95 | `660.0 / 6502.3 ms` | **`653.5 / 1138.0 ms`** | pgvector HNSW + 增量同步 |
-| 端到端耗时 P50 / P95 | `3349.8 / 7916.0 ms` | `4504.7 / 14377.7 ms` | 多工具串行权衡详见复盘第 5 节 |
+| 指标 | v1 基线（40 题） | v2 演进（52 题） | v3 意图路由与边界加固（52 题） | 原始证据 |
+|---|---:|---:|---:|---|
+| 可检索知识题 Hit@3 | `15 / 15` (100.0%) | `21 / 21` (100.0%) | **`21 / 21` (100.0%)** | [v1](docs/eval/rag-eval-20261203-202938-report.md) · [v2](docs/eval/rag-eval-v2-20261203-204526-report.md) · [v3](docs/eval/rag-eval-v3-20261204-165554-report.md) |
+| 可检索知识题 Recall@3 宏平均 | `1.000` | `1.000` | **`1.000`** | [v2 JSONL](docs/eval/rag-eval-v2-20261203-204526.jsonl) · [v3 JSONL](docs/eval/rag-eval-v3-20261204-165554.jsonl) |
+| 应调工具题实际触发率 | 未埋点 | `26 / 27` (96.3%) | **`26 / 27` (96.3%)** | [v1→v2→v3 复盘](docs/eval/rag-agent-eval-review.md) |
+| 机械套话违规率（Prompt Rule 4） | `7 / 40` (17.5%) | `6 / 52` (11.5%) | **`0 / 52` (0.0%)** | 彻底清零套话口癖 |
+| 意图路由 RAG 跳过率 | `0 / 40` (0.0%) | `0 / 52` (0.0%) | **`20 / 52` (38.5%)** | 实时查店/通用聊天跳过检索 |
+| 累计输入 Token（均摊/题） | `89,200`（`2,230`） | `234,089`（`4,502`） | **`206,207`（`3,966`）** | 跳过 RAG 组单题输入 **-33%～-50%** |
+| 端到端耗时 P50 / P95 | `3349.8 / 7916.0 ms` | `4504.7 / 14377.7 ms` | `5022.8 / 15851.7 ms` | 多工具串行与延迟权衡见复盘第 5 节 |
 
 ### 2. 秒杀可靠性隔离压测与自动对账（Redis DB 15 + MySQL 8.4）
 
@@ -67,7 +67,7 @@ flowchart LR
 | 文档 | 内容说明 |
 |---|---|
 | [AI 探店助手 PRD 与指标体系](docs/product/ai-assistant-prd.md) | 痛点诊断、用户旅程、RAG vs Tool 分层、防幻觉卡片规范、CTR 北极星指标与 Badcase 飞轮 |
-| [RAG/Agent 评测与 Badcase 迭代复盘](docs/eval/rag-agent-eval-review.md) | v1 基线问题归因、v1 vs v2 同条件对比、延迟/Token 诚实权衡与 P2 优化路径 |
+| [RAG/Agent 评测与 Badcase 迭代复盘](docs/eval/rag-agent-eval-review.md) | v1 基线诊断、v2 能力闭环与 v3 意图路由降本提速三版实测对照 |
 | [秒杀可靠性验证与并发对账汇总](docs/eval/seckill-bench-summary.md) | S1–S9 集成测试与 3 轮并发压测原始数据索引 |
 | [双轨求职简历要点与面试深挖手册](docs/career/resume-and-interview-guide.md) | AI 应用开发 & AI 产品实习双版本 STAR 话术与高频 QA |
 | [pgvector 架构边界与验证说明](docs/pgvector-handoff.md) | MySQL 业务库与 PostgreSQL 向量库连接池隔离、增量同步与降级机制 |
@@ -148,8 +148,8 @@ mvn test -Dspring.ai.openai.api-key= -Dspring.data.redis.database=15
 mvn test -Dseckill.it=true -Dspring.ai.openai.api-key= -Dspring.data.redis.database=15 \
   -Dtest=SeckillReliabilityIntegrationTest
 
-# RAG / Agent 真实模型评测（v1: 40题 / v2: 52题）
-HMDP_RAG_STORE=pgvector mvn test -Drag.eval=true -Drag.eval.dataset=v2 \
+# RAG / Agent 真实模型评测（v1: 40题 / v2·v3: 52题）
+HMDP_RAG_STORE=pgvector mvn test -Drag.eval=true -Drag.eval.dataset=v3 \
   -Dspring.data.redis.database=15 -Dtest=RagLiveEvaluationTest
 
 # 前端生产构建
