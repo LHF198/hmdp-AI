@@ -85,7 +85,9 @@ class RagLiveEvaluationTest {
                 "未配置有效 AI_API_KEY / API_KEY，无法执行真实模型评测");
 
         String datasetVer = System.getProperty("rag.eval.dataset", "v1").trim().toLowerCase();
-        String datasetPath = "v2".equals(datasetVer) ? "rag-eval/dataset-v2.jsonl" : "rag-eval/dataset-v1.jsonl";
+        String datasetPath = ("v2".equals(datasetVer) || "v3".equals(datasetVer))
+                ? "rag-eval/dataset-v2.jsonl"
+                : "rag-eval/dataset-v1.jsonl";
         int maxCalls = Integer.getInteger("rag.eval.maxCalls", 140);
         String runId = "rag-eval-" + datasetVer + "-" + DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").format(LocalDateTime.now());
 
@@ -106,6 +108,7 @@ class RagLiveEvaluationTest {
         int toolExpectedCount = 0;
         int toolActualHitCount = 0;
         int mechanicalLeakCount = 0;
+        int ragSkippedCount = 0;
         int totalPromptTokens = 0;
         int totalCompletionTokens = 0;
         List<Double> retrievalLatenciesMs = new ArrayList<>();
@@ -172,7 +175,9 @@ class RagLiveEvaluationTest {
                 long t0 = System.nanoTime();
                 try {
                     ChatResponse resp = chatClient.prompt()
-                            .advisors(a -> a.param(ChatMemory.CONVERSATION_ID, runId + "-" + qId))
+                            .advisors(a -> a
+                                    .param(ChatMemory.CONVERSATION_ID, runId + "-" + qId)
+                                    .param(AiTurnContext.CONTEXT_KEY, turnCtx))
                             .toolContext(Map.of(AiTurnContext.CONTEXT_KEY, turnCtx))
                             .user(question)
                             .call()
@@ -209,6 +214,9 @@ class RagLiveEvaluationTest {
             if (hasMechanicalLeak) {
                 mechanicalLeakCount++;
             }
+            if (turnCtx.isRagSkipped()) {
+                ragSkippedCount++;
+            }
 
             Map<String, Object> record = new LinkedHashMap<>();
             record.put("runId", runId);
@@ -217,6 +225,8 @@ class RagLiveEvaluationTest {
             record.put("split", split);
             record.put("category", category);
             record.put("question", question);
+            record.put("intent", turnCtx.getIntent() != null ? turnCtx.getIntent().name() : null);
+            record.put("ragSkipped", turnCtx.isRagSkipped());
             record.put("retrievalMs", retrievalMs);
             record.put("hitAt3", hitAt3);
             record.put("recallAt3", recallAt3);
@@ -239,7 +249,7 @@ class RagLiveEvaluationTest {
                 runId, datasetVer, items.size(), storeType, chatModelName, embeddingModelName, dimensions,
                 sha256(datasetRaw), sha256(promptRaw),
                 retrievableCount, hitAt3Count, recallSum,
-                toolExpectedCount, toolActualHitCount, mechanicalLeakCount,
+                toolExpectedCount, toolActualHitCount, mechanicalLeakCount, ragSkippedCount,
                 totalPromptTokens, totalCompletionTokens,
                 retrievalLatenciesMs, e2eLatenciesMs, outJsonl.toString());
         Files.writeString(outReport, report, StandardCharsets.UTF_8);
@@ -274,13 +284,15 @@ class RagLiveEvaluationTest {
             String store, String chatModel, String embModel, int dims,
             String datasetHash, String promptHash,
             int retrievableCount, int hitAt3Count, double recallSum,
-            int toolExpectedCount, int toolActualHitCount, int mechanicalLeakCount,
+            int toolExpectedCount, int toolActualHitCount, int mechanicalLeakCount, int ragSkippedCount,
             int totalPromptTokens, int totalCompletionTokens,
             List<Double> retrievalLatencies, List<Double> e2eLatencies, String rawJsonlPath) {
         double hitRate = retrievableCount > 0 ? (100.0 * hitAt3Count / retrievableCount) : 0.0;
         double recallAvg = retrievableCount > 0 ? (recallSum / retrievableCount) : 0.0;
         double toolRate = toolExpectedCount > 0 ? (100.0 * toolActualHitCount / toolExpectedCount) : 0.0;
         double leakRate = totalQuestions > 0 ? (100.0 * mechanicalLeakCount / totalQuestions) : 0.0;
+        double ragSkipRate = totalQuestions > 0 ? (100.0 * ragSkippedCount / totalQuestions) : 0.0;
+        double avgPromptTokens = totalQuestions > 0 ? (1.0 * totalPromptTokens / totalQuestions) : 0.0;
         return """
                 # RAG / Agent %d 题真实模型评测记录 (%s)
 
@@ -297,9 +309,10 @@ class RagLiveEvaluationTest {
                 | 可检索知识题 Recall@3 宏平均 | %.3f |
                 | 应调工具题实际工具触发率 | %d / %d (%.1f%%) |
                 | 机械套话违规率（Prompt Rule 4） | %d / %d (%.1f%%) |
+                | 意图路由 RAG 跳过率 | %d / %d (%.1f%%) |
                 | 纯检索 P50 / P95 | %.1f ms / %.1f ms |
                 | 端到端 P50 / P95 | %.1f ms / %.1f ms |
-                | 累计 Token（输入 / 输出） | %d / %d |
+                | 累计 Token（输入 / 输出 / 均摊输入） | %d / %d / %.0f |
                 """.formatted(
                 totalQuestions, runId, datasetVer, store, chatModel, embModel, dims,
                 datasetHash, promptHash, rawJsonlPath,
@@ -307,8 +320,9 @@ class RagLiveEvaluationTest {
                 recallAvg,
                 toolActualHitCount, toolExpectedCount, toolRate,
                 mechanicalLeakCount, totalQuestions, leakRate,
+                ragSkippedCount, totalQuestions, ragSkipRate,
                 percentile(retrievalLatencies, 0.50), percentile(retrievalLatencies, 0.95),
                 percentile(e2eLatencies, 0.50), percentile(e2eLatencies, 0.95),
-                totalPromptTokens, totalCompletionTokens);
+                totalPromptTokens, totalCompletionTokens, avgPromptTokens);
     }
 }

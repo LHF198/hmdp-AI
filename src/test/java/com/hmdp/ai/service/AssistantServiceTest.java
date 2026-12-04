@@ -28,6 +28,7 @@ import org.springframework.http.codec.ServerSentEvent;
 
 import com.hmdp.ai.dto.AiCardVO;
 import com.hmdp.ai.dto.ChatRequest;
+import com.hmdp.ai.rag.QueryIntent;
 import com.hmdp.dto.UserDTO;
 import com.hmdp.utils.UserHolder;
 
@@ -170,7 +171,19 @@ class AssistantServiceTest {
         ChatClient.ChatClientRequestSpec requestSpec = mock(ChatClient.ChatClientRequestSpec.class);
         ChatClient.StreamResponseSpec streamSpec = mock(ChatClient.StreamResponseSpec.class);
         when(chatClient.prompt()).thenReturn(requestSpec);
-        when(requestSpec.advisors(any(Consumer.class))).thenReturn(requestSpec);
+        when(requestSpec.advisors(any(Consumer.class))).thenAnswer(inv -> {
+            Consumer<ChatClient.AdvisorSpec> consumer = inv.getArgument(0);
+            ChatClient.AdvisorSpec advisorSpec = mock(ChatClient.AdvisorSpec.class);
+            when(advisorSpec.param(any(), any())).thenAnswer(paramInv -> {
+                if (AiTurnContext.CONTEXT_KEY.equals(paramInv.getArgument(0))
+                        && paramInv.getArgument(1) instanceof AiTurnContext ctx) {
+                    ctx.setIntent(QueryIntent.REALTIME_TOOL_ONLY);
+                }
+                return advisorSpec;
+            });
+            consumer.accept(advisorSpec);
+            return requestSpec;
+        });
         when(requestSpec.toolContext(anyMap())).thenAnswer(inv -> {
             Map<String, Object> ctxMap = inv.getArgument(0);
             AiTurnContext turnCtx = (AiTurnContext) ctxMap.get(AiTurnContext.CONTEXT_KEY);
@@ -200,6 +213,7 @@ class AssistantServiceTest {
         assertTrue(cardsJson != null && cardsJson.contains("103茶餐厅"));
 
         String doneJson = events.get(events.size() - 1).data();
-        assertTrue(doneJson != null && doneJson.contains("searchShops") && doneJson.contains("messageId"));
+        assertTrue(doneJson != null && doneJson.contains("searchShops") && doneJson.contains("messageId")
+                && doneJson.contains("REALTIME_TOOL_ONLY") && doneJson.contains("\"ragSkipped\":true"));
     }
 }

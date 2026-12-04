@@ -116,7 +116,9 @@ public class AssistantService {
         });
 
         Flux<ServerSentEvent<String>> contentFlux = chatClient.prompt()
-                .advisors(a -> a.param(ChatMemory.CONVERSATION_ID, scopedConversationId))
+                .advisors(a -> a
+                        .param(ChatMemory.CONVERSATION_ID, scopedConversationId)
+                        .param(AiTurnContext.CONTEXT_KEY, turnContext))
                 .toolContext(Map.of(AiTurnContext.CONTEXT_KEY, turnContext))
                 .user(userQuery)
                 .stream()
@@ -172,6 +174,10 @@ public class AssistantService {
             donePayload.put("conversationId", externalConversationId);
             donePayload.put("toolsCalled", turnContext.getToolsCalled());
             donePayload.put("ragSources", turnContext.getRagSources());
+            if (turnContext.getIntent() != null) {
+                donePayload.put("intent", turnContext.getIntent().name());
+            }
+            donePayload.put("ragSkipped", turnContext.isRagSkipped());
             donePayload.put("ttftMs", finalTtft);
             donePayload.put("totalMs", totalMs);
             tail.add(sse("done", donePayload));

@@ -45,7 +45,7 @@ public class ShopQueryTool {
                OR s.area LIKE CONCAT('%', ?, '%')
                OR s.city LIKE CONCAT('%', ?, '%')
             ORDER BY s.score DESC, s.comments DESC
-            LIMIT 10
+            LIMIT 6
             """;
 
     private static final String SHOP_BY_ID_SQL = """
@@ -90,7 +90,7 @@ public class ShopQueryTool {
     /**
      * 按关键词查询店铺：支持店铺类型（如：美食、KTV）、店铺名称、商圈（如：大关、运河上街）或城市
      */
-    @Tool(description = "按关键词查询店铺列表，支持店铺类型（如美食、KTV）、店铺名、商圈或城市关键词，返回评分最高的前10家")
+    @Tool(description = "按关键词查询店铺列表，支持店铺类型（如美食、KTV）、店铺名、商圈或城市关键词，返回评分最高的前6家")
     public List<ShopVO> queryShops(
             @ToolParam(description = "查询关键词，可以是店铺类型、店铺名、商圈或城市，例如：美食、KTV、103茶餐厅、运河上街") String keyword,
             ToolContext toolContext) {
@@ -158,7 +158,7 @@ public class ShopQueryTool {
             case "price_asc" -> " ORDER BY s.avg_price ASC, s.score DESC";
             default -> " ORDER BY s.score DESC, s.comments DESC";
         };
-        sql.append(orderClause).append(" LIMIT 10");
+        sql.append(orderClause).append(" LIMIT 6");
 
         return queryShopRows(sql.toString(), params.toArray(), turnCtx);
     }

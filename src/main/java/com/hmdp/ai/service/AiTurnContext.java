@@ -11,6 +11,7 @@ import java.util.function.BiConsumer;
 import org.springframework.ai.chat.model.ToolContext;
 
 import com.hmdp.ai.dto.AiCardVO;
+import com.hmdp.ai.rag.QueryIntent;
 
 /**
  * 单轮 AI 对话上下文（线程安全）：
@@ -33,6 +34,7 @@ public class AiTurnContext {
     private final Set<String> ragSources = new LinkedHashSet<>();
     private final Map<Long, AiCardVO.ShopCard> shopCards = new LinkedHashMap<>();
     private final Map<Long, AiCardVO.VoucherCard> voucherCards = new LinkedHashMap<>();
+    private volatile QueryIntent intent;
 
     public AiTurnContext(String messageId, Long userId, String scopedConversationId,
             BiConsumer<String, String> statusListener) {
@@ -115,5 +117,17 @@ public class AiTurnContext {
 
     public synchronized List<Long> getCardShopIds() {
         return new ArrayList<>(shopCards.keySet());
+    }
+
+    public void setIntent(QueryIntent intent) {
+        this.intent = intent;
+    }
+
+    public QueryIntent getIntent() {
+        return intent;
+    }
+
+    public boolean isRagSkipped() {
+        return intent != null && intent != QueryIntent.RAG_REQUIRED;
     }
 }

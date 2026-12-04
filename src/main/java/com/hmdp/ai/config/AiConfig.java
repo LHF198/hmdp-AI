@@ -20,6 +20,8 @@ import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
 import com.hmdp.ai.memory.RedisChatMemory;
+import com.hmdp.ai.rag.ConditionalRagAdvisor;
+import com.hmdp.ai.rag.QueryIntentRouter;
 import com.hmdp.ai.tool.ShopQueryTool;
 import com.hmdp.ai.web.AiRateLimitInterceptor;
 
@@ -69,10 +71,16 @@ public class AiConfig {
     }
 
     @Bean
+    public ConditionalRagAdvisor conditionalRagAdvisor(QuestionAnswerAdvisor questionAnswerAdvisor,
+            QueryIntentRouter queryIntentRouter) {
+        return new ConditionalRagAdvisor(questionAnswerAdvisor, queryIntentRouter);
+    }
+
+    @Bean
     public ChatClient chatClient(ChatClient.Builder builder,
             @Value("classpath:prompts/system-prompt.st") Resource systemPrompt,
             MessageChatMemoryAdvisor messageChatMemoryAdvisor,
-            QuestionAnswerAdvisor questionAnswerAdvisor,
+            ConditionalRagAdvisor conditionalRagAdvisor,
             ShopQueryTool shopQueryTool) {
         String promptText;
         try {
@@ -84,9 +92,9 @@ public class AiConfig {
                 .defaultSystem(promptText)
                 // 会话记忆：自动维护多轮上下文（conversationId 维度）
                 .defaultAdvisors(messageChatMemoryAdvisor)
-                // RAG：自动检索知识库补充回答
-                .defaultAdvisors(questionAnswerAdvisor)
-                // 业务工具：模型在需要时自动调用查询店铺 / 优惠券
+                // 条件 RAG：仅在意图需要知识库时触发检索，纯实时查询与闲聊跳过向量检索
+                .defaultAdvisors(conditionalRagAdvisor)
+                // 业务工具：模型在需要时自动调用查询店铺 / 优惠券 / 口碑
                 .defaultTools(shopQueryTool)
                 .build();
     }
